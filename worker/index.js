@@ -114,6 +114,11 @@ async function route(request, env) {
   if (pathname === '/api/library' && method === 'GET') return library(user, env);
   if (pathname === '/api/progress' && method === 'POST') return saveProgress(request, user, env);
 
+  const [, sized] = pathname.match(/^\/api\/books\/([0-9a-f]{32})\/size$/) || [];
+  if (sized && method === 'GET') {
+    const file = await env.BOOKS.head(keyFor(user, sized, 'file'));
+    return file ? reply({ size: file.size }) : fail(404, 'Not found');
+  }
   const [, id, part] = pathname.match(/^\/api\/books\/([0-9a-f]{32})(?:\/(file|details))?$/) || [];
   if (id && part && (method === 'PUT' || method === 'GET')) return transfer(request, user, id, part, env);
   if (id && !part && method === 'PUT') return registerBook(request, user, id, env);

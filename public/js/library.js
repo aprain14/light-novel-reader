@@ -61,12 +61,28 @@ function card(book, onDevice) {
   return item;
 }
 
+// Books added from now on record their size. Older ones are measured the first time you look.
+const sizes = new Map();
+async function sizeOf(book) {
+  if (book.size) return book.size;
+  if (!sizes.has(book.id)) sizes.set(book.id, (await store.getFile(book.id))?.byteLength || await cloud.cloudSize(book.id));
+  return sizes.get(book.id);
+}
+const readable = bytes => (bytes < 999_500 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+
+let menuFor = null;
 async function menu(book) {
-  const choice = await ask(book.title, book.author, [
+  const describe = size => [book.author, size].filter(Boolean).join('\n');
+  menuFor = book.id;
+  sizeOf(book).then(readable, () => 'File size unavailable right now').then(size => {
+    if (menuFor === book.id) $('ask-body').textContent = describe(size);
+  });
+  const choice = await ask(book.title, describe('Checking file size…'), [
     { label: 'Save a copy of the EPUB', value: 'copy' },
     { label: 'Remove from library', value: 'remove' },
     { label: 'Cancel', value: null },
   ]);
+  menuFor = null; // The next question reuses the same sheet.
   if (choice === 'copy') await saveCopy(book);
   if (choice === 'remove') await remove(book);
 }
@@ -128,7 +144,7 @@ async function importOne(file, books) {
   if (books.some(b => b.id === id)) return 'duplicate';
 
   const { cover, ...details } = readBook(buffer);
-  const book = { id, ...details, cover: await thumbnail(cover), addedAt: Date.now() };
+  const book = { id, ...details, cover: await thumbnail(cover), addedAt: Date.now(), size: buffer.byteLength };
 
   const existing = books.find(b => store.sameWork(b, book));
   let replaces = null;

@@ -189,6 +189,9 @@ export async function download(id) {
   return buffer;
 }
 
+/** A book's file size in bytes, for books that aren't on this device. */
+export const cloudSize = async id => (await (await call(`books/${id}/size`)).json()).size;
+
 /* Account */
 
 /** `confirmSwitch` is asked before replacing another person's library on this device. */

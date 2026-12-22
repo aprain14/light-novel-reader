@@ -218,6 +218,43 @@ test('updating a book replaces it on the other phone too', async () => {
   await two.waitForFunction(() => document.querySelector('#where').textContent.startsWith('2 of 6'));
 });
 
+test("a book's menu shows its file size, on the phone or in the cloud", async () => {
+  const file = makeEpub({ title: 'Weighed', chapters: 5 });
+  const expected = `A. Writer\n${Math.round(file.length / 1000)} KB`;
+  const size = async page => {
+    await page.getByRole('button', { name: 'Options for Weighed' }).click();
+    await page.waitForFunction(t => document.getElementById('ask-body').textContent === t, expected);
+    await shot(page, 'c6-size');
+    await page.locator('#ask-actions').getByText('Cancel').click();
+  };
+  const one = await phone(MINE);
+  await add(one, file);
+  await book(one, 'Weighed').waitFor();
+  await size(one);
+  await syncNow(one);
+  // Books added before sizes were recorded have to be measured.
+  const forget = page => page.evaluate(() => new Promise(done => {
+    const open = indexedDB.open('light-novel-reader');
+    open.onsuccess = () => {
+      const tx = open.result.transaction('books', 'readwrite');
+      const store = tx.objectStore('books');
+      store.getAll().onsuccess = e => e.target.result.forEach(({ size, ...rest }) => store.put(rest));
+      tx.oncomplete = () => { open.result.close(); done(); };
+    };
+  }));
+  await forget(one);
+  await one.reload();
+  await synced(one);
+  await size(one);
+  const two = await phone(MINE);
+  await book(two, 'Weighed').waitFor();
+  await forget(two);
+  await two.reload();
+  await synced(two);
+  assert.equal(await two.locator('.book', { hasText: 'Weighed' }).locator('.away').count(), 1);
+  await size(two);
+});
+
 test('guessing passwords gets blocked', async () => {
   const page = await phone();
   await page.click('#sign-in-notice');
