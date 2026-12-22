@@ -1,12 +1,28 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "light-novel-reader",
-  "main": "worker/index.js",
-  "compatibility_date": "2026-12-01",
-  "build": { "command": "node scripts/build.mjs" },
-  "assets": { "directory": "./dist" },
-  // The first deploy creates both of these in your account and links them by itself.
-  "r2_buckets": [{ "binding": "BOOKS" }],
-  "d1_databases": [{ "binding": "DB" }],
-  "observability": { "enabled": true }
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "light-novel-reader",
+	"main": "worker/index.js",
+	"compatibility_date": "2026-12-01",
+	"build": {
+		"command": "node scripts/build.mjs"
+	},
+	"assets": {
+		"directory": "./dist"
+	},
+	// The first deploy creates both of these in your account and links them by itself.
+	"r2_buckets": [
+		{
+			"binding": "BOOKS",
+			"bucket_name": "light-novel-reader-books"
+		}
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_id": "948632cb-d616-4fa0-a343-26a80b0acd09"
+		}
+	],
+	"observability": {
+		"enabled": true
+	}
 }

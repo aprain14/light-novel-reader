@@ -6,7 +6,7 @@
     choice = theme || 'auto';
     const resolved = choice === 'auto' ? (system.matches ? 'dark' : 'light') : choice;
     document.documentElement.dataset.theme = resolved;
-    const colour = { light: '#f4f6f5', sepia: '#efe6d2', dark: '#171c1b', black: '#000000' }[resolved];
+    const colour = { light: '#f3f6fb', sepia: '#efe6d2', dark: '#111725', black: '#000000' }[resolved];
     document.querySelector('meta[name=theme-color]').content = colour;
   }
   system.addEventListener('change', () => apply(choice));

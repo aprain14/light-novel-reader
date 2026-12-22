@@ -1,1 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#1c6b57"/><path d="M256 172c-34-26-84-34-140-30v204c56-4 106 4 140 30 34-26 84-34 140-30V142c-56-4-106 4-140 30z" fill="#fcfdfc"/><path d="M256 172v204" stroke="#1c6b57" stroke-width="10"/><path d="M316 134h44v116l-22-20-22 20z" fill="#e2a33b"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" fill="#fff"/>
+  <mask id="crescent">
+    <rect width="64" height="64" fill="#fff"/>
+    <circle cx="43" cy="22" r="21" fill="#000"/>
+  </mask>
+  <!-- The same moon as the website favicon, with room around it for rounded icon corners. -->
+  <g transform="translate(32 32) scale(.72) translate(-32 -32)">
+    <circle fill="#0F52BA" cx="30" cy="34" r="26" mask="url(#crescent)"/>
+  </g>
+</svg>
