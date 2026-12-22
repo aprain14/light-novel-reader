@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <title>Light Novel Reader</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="A private, offline EPUB reader for webnovels.">
+  <meta name="theme-color" content="#f4f6f5">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="LN Reader">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <script src="js/theme.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<main id="library" class="screen">
+  <header class="lib-head">
+    <h1>Library</h1>
+    <button class="icon-btn" id="open-data" aria-label="Backup and storage">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+    </button>
+    <button class="btn primary" id="add-books">Add books</button>
+  </header>
+
+  <p id="install-hint" class="notice" hidden>
+    <strong>Install this first.</strong> Tap Share, then Add to Home Screen, and open it from there.
+    Books you add in Safari don't carry over to the installed app.
+  </p>
+  <div id="account-notice" class="notice row-notice" hidden>
+    <span></span><button class="btn primary" id="sign-in-notice">Sign in</button>
+  </div>
+  <p id="import-status" class="notice" role="status" hidden></p>
+
+  <div id="empty" class="empty" hidden>
+    <h2>No books yet</h2>
+    <p>Save an EPUB to the Files app on your phone, then add it here.</p>
+    <button class="btn primary" id="add-first">Add your first book</button>
+  </div>
+  <ul id="books" class="books"></ul>
+</main>
+
+<main id="reader" class="screen bars" hidden>
+  <header class="bar top">
+    <button class="icon-btn" id="close-book" aria-label="Back to library">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <div class="bar-title" id="bar-title"></div>
+    <button class="icon-btn" id="open-toc" aria-label="Chapters">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9"/></svg>
+    </button>
+    <button class="icon-btn" id="open-look" aria-label="Text and theme"><span aria-hidden="true">Aa</span></button>
+  </header>
+
+  <div id="scroller" tabindex="-1">
+    <article id="content"></article>
+    <nav class="chapter-end" aria-label="Chapter navigation">
+      <p id="end-note" hidden>You've reached the end of this book.</p>
+      <button class="btn primary wide" id="next-big">Next chapter</button>
+      <button class="btn wide" id="prev-big">Previous chapter</button>
+    </nav>
+  </div>
+
+  <button class="btn primary" id="return-link" hidden>Return to where you were</button>
+
+  <footer class="bar bottom">
+    <button class="icon-btn" id="prev" aria-label="Previous chapter">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <div id="where"></div>
+    <button class="icon-btn" id="next" aria-label="Next chapter">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>
+  </footer>
+</main>
+
+<dialog id="toc" class="sheet tall" aria-labelledby="toc-h">
+  <div class="sheet-head"><h2 id="toc-h">Chapters</h2><button class="btn" data-close>Done</button></div>
+  <input type="search" id="toc-filter" placeholder="Find a chapter" aria-label="Find a chapter" autocomplete="off">
+  <ol id="toc-list"></ol>
+</dialog>
+
+<dialog id="look" class="sheet" aria-labelledby="look-h">
+  <div class="sheet-head"><h2 id="look-h">Text and theme</h2><button class="btn" data-close>Done</button></div>
+  <div class="row"><span id="l-theme">Theme</span>
+    <div class="seg" role="group" aria-labelledby="l-theme" data-setting="theme">
+      <button value="auto">Auto</button><button value="light">Light</button><button value="sepia">Sepia</button><button value="dark">Dark</button><button value="black">Black</button>
+    </div></div>
+  <div class="row"><span>Text size</span>
+    <div class="stepper"><button class="btn" id="smaller" aria-label="Smaller text">A−</button><output id="size-out"></output><button class="btn" id="larger" aria-label="Larger text">A+</button></div></div>
+  <div class="row"><span id="l-font">Font</span>
+    <div class="seg" role="group" aria-labelledby="l-font" data-setting="font">
+      <button value="serif">Serif</button><button value="sans">Sans</button></div></div>
+  <div class="row"><span id="l-lh">Line spacing</span>
+    <div class="seg" role="group" aria-labelledby="l-lh" data-setting="spacing">
+      <button value="1.4">Tight</button><button value="1.65">Normal</button><button value="1.9">Loose</button></div></div>
+  <div class="row"><span id="l-m">Margins</span>
+    <div class="seg" role="group" aria-labelledby="l-m" data-setting="margin">
+      <button value="14">Narrow</button><button value="22">Normal</button><button value="36">Wide</button></div></div>
+</dialog>
+
+<dialog id="data" class="sheet" aria-labelledby="data-h">
+  <div class="sheet-head"><h2 id="data-h">Backup and storage</h2><button class="btn" data-close>Done</button></div>
+  <p id="where-kept"></p>
+  <p id="sync-status" role="status"></p>
+  <button class="btn primary wide" id="sync-now">Sync now</button>
+  <button class="btn primary wide" id="sign-in">Sign in</button>
+  <h3>Progress file</h3>
+  <p>Saves your place in every book, as a spare backup or to move to another copy of this app.</p>
+  <button class="btn wide" id="export">Save progress file</button>
+  <button class="btn wide" id="restore">Restore from a progress file</button>
+  <p id="data-status" role="status"></p>
+  <p class="quiet" id="usage"></p>
+  <button class="btn wide" id="sign-out">Sign out</button>
+</dialog>
+
+<dialog id="login" class="sheet" aria-labelledby="login-h">
+  <form id="login-form">
+    <div class="sheet-head"><h2 id="login-h">Sign in</h2><button type="button" class="btn" data-close>Cancel</button></div>
+    <input type="text" name="username" value="Light Novel Reader" autocomplete="username" hidden>
+    <label for="password">Password</label>
+    <input type="password" id="password" autocomplete="current-password" required>
+    <p id="login-error" role="alert"></p>
+    <button class="btn primary wide" id="login-go">Sign in</button>
+  </form>
+</dialog>
+
+<dialog id="ask" class="sheet" aria-labelledby="ask-h">
+  <h2 id="ask-h"></h2><p id="ask-body"></p><div id="ask-actions"></div>
+</dialog>
+
+<div id="toast" role="status" hidden><span></span><button class="btn" hidden></button></div>
+
+<input type="file" id="epub-input" accept=".epub,application/epub+zip" multiple hidden>
+<input type="file" id="progress-input" accept=".json,application/json" hidden>
+<noscript>This reader needs JavaScript turned on.</noscript>
+</body>
+</html>

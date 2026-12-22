@@ -1,0 +1,16 @@
+{
+  "name": "light-novel-reader",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "wrangler dev",
+    "test": "node --test --test-concurrency=1 tests/reader.test.mjs tests/cloud.test.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "playwright": "^1.63.0",
+    "wrangler": "^4.176.2"
+  }
+}
