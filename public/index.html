@@ -5,7 +5,7 @@
   <title>Light Novel Reader</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="A private, offline EPUB reader for webnovels.">
-  <meta name="theme-color" content="#f3f6fb">
+  <meta name="theme-color" content="#fcfdff">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="LN Reader">
@@ -19,6 +19,7 @@
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
+<div id="status-strip" aria-hidden="true"></div>
 
 <main id="library" class="screen">
   <header class="lib-head">
@@ -79,6 +80,8 @@
     </button>
   </footer>
 </main>
+
+<div id="fade" aria-hidden="true"></div>
 
 <dialog id="toc" class="sheet tall" aria-labelledby="toc-h">
   <div class="sheet-head"><h2 id="toc-h">Chapters</h2><button class="btn" data-close>Done</button></div>

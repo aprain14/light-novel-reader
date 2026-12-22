@@ -15,7 +15,7 @@
 
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.45 var(--ui);-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html,body{position:relative;height:100%;margin:0;overflow:hidden;background:var(--page);color:var(--ink);font:16px/1.45 var(--ui);-webkit-text-size-adjust:100%;text-size-adjust:100%}
 h1,h2,p{margin:0}
 button,input{font:inherit;color:inherit}
 button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:pointer}
@@ -30,7 +30,15 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:
 .icon-btn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #open-data svg,.more svg{fill:currentColor;stroke:none}
 
-.screen{position:fixed;inset:0}
+/* Not position:fixed, because iOS would then take the clock area's colour from here instead of the strip. */
+.screen{position:absolute;inset:0;background:var(--page)}
+/* Sets the colour behind the iPhone's clock and battery. See refreshStatusBar in theme.js. */
+#status-strip{display:none;position:fixed;z-index:1;top:0;left:0;right:0;height:max(var(--t),12px);background:var(--page);pointer-events:none}
+@supports (-webkit-touch-callout:none){#status-strip{display:block}}
+/* Text fades out as it scrolls up to the clock, instead of being cut off. */
+#fade{position:absolute;z-index:1;top:0;left:0;right:0;height:calc(var(--t) + 56px);pointer-events:none;opacity:0;transition:opacity .16s;
+  background:linear-gradient(var(--page) calc(var(--t) + 8px),color-mix(in srgb,var(--page) 82%,transparent) calc(var(--t) + 20px),color-mix(in srgb,var(--page) 40%,transparent) calc(var(--t) + 38px),transparent)}
+#fade.on,#reader:not([hidden])~#fade{opacity:1}
 
 /* Library */
 #library{overflow-y:auto;padding:calc(var(--t) + 12px) calc(var(--r) + 20px) calc(var(--b) + 32px) calc(var(--l) + 20px)}
@@ -59,7 +67,6 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:
 .more{grid-area:1/1;align-self:end;justify-self:end;margin:0 -10px 0 0}
 
 /* Reader */
-#reader{background:var(--page)}
 #scroller{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;outline:none;overscroll-behavior:contain;
   padding:calc(var(--t) + 64px) calc(var(--r) + var(--margin)) calc(var(--b) + 84px) calc(var(--l) + var(--margin))}
 #content,.chapter-end{max-width:38em;margin-inline:auto}
@@ -81,7 +88,7 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:
 .chapter-end{display:grid;gap:10px;margin-top:48px}
 .chapter-end p{text-align:center;color:var(--soft);margin-bottom:6px}
 
-.bar{position:absolute;left:0;right:0;z-index:2;display:flex;align-items:center;gap:4px;background:var(--bg);visibility:hidden;opacity:0;transition:opacity .16s,visibility .16s}
+.bar{position:absolute;left:0;right:0;z-index:2;display:flex;align-items:center;gap:4px;background:var(--page);visibility:hidden;opacity:0;transition:opacity .16s,visibility .16s}
 .bars .bar{visibility:visible;opacity:1}
 .bar.top{top:0;padding:calc(var(--t) + 4px) calc(var(--r) + 8px) 4px calc(var(--l) + 8px);border-bottom:1px solid var(--line)}
 .bar.bottom{bottom:0;padding:4px calc(var(--r) + 8px) calc(var(--b) + 4px) calc(var(--l) + 8px);border-top:1px solid var(--line)}

@@ -312,6 +312,7 @@ export function setupLibrary(open) {
   $('sync-now').onclick = () => cloud.sync();
   $('sign-out').onclick = signOut;
   $('export').onclick = exportProgress;
+  $('library').addEventListener('scroll', () => $('fade').classList.toggle('on', $('library').scrollTop > 8), { passive: true });
   $('restore').onclick = () => pick($('progress-input'));
   $('progress-input').onchange = e => e.target.files[0] && restoreProgress(e.target.files[0]);
 

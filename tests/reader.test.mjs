@@ -233,3 +233,30 @@ test('works offline, and offers new versions', async () => {
     writeFileSync(sw, original);
   }
 });
+
+test('the strip behind the clock matches the page in every theme', async () => {
+  await page.addStyleTag({ content: '#status-strip{display:block!important}' }).catch(() => {});
+  await add('a.epub', makeEpub());
+  await openFirst();
+  for (const theme of ['sepia', 'dark', 'black', 'light', 'auto']) {
+    await showBars();
+    await page.click('#open-look');
+    await page.click(`#look [value=${theme}]`);
+    await page.evaluate(() => { document.querySelector('#status-strip').old = true; });
+    await page.click('#look [data-close]');
+    await page.waitForFunction(() => !document.querySelector('#status-strip').old);
+    const colours = await page.evaluate(() => {
+      const probe = document.createElement('i');
+      probe.style.color = document.querySelector('meta[name=theme-color]').content;
+      document.body.append(probe);
+      const list = [getComputedStyle(probe).color, ...['#status-strip', '#reader', '#library', '.bar.top', 'body']
+        .map(s => getComputedStyle(document.querySelector(s)).backgroundColor)];
+      probe.remove();
+      return list;
+    });
+    assert.equal(new Set(colours).size, 1, `${theme}: ${colours}`);
+    await scrollTo(0);
+    await scrollTo(712);
+    await shot(`strip-${theme}`);
+  }
+});
