@@ -1,5 +1,6 @@
 // Keeps this device and the private cloud library in step.
 // The device always works from its own copy. Sync compares the two and moves whatever is missing.
+import * as stats from './stats.js';
 import * as store from './store.js';
 
 // The most recently opened books stay on the device for offline reading. Others download when opened.
@@ -26,7 +27,7 @@ const sendJson = (path, body, method = 'POST', extra = {}) =>
 
 /** status: idle, syncing, done, offline, signed-out, not-set-up or error */
 export const state = { status: 'idle', detail: '', tooBig: [] };
-const hooks = { onState() {}, onLibrary() {}, onPlace() {}, openBook: () => null };
+const hooks = { onState() {}, onLibrary() {}, onPlace() {}, onMarks() {}, openBook: () => null };
 export const connect = given => Object.assign(hooks, given);
 function set(status, detail = '') {
   Object.assign(state, { status, detail });
@@ -68,6 +69,8 @@ async function pass() {
 
   await syncProgress(cloud.progress.filter(store.validProgress));
 
+  await syncStats((cloud.stats || []).filter(stats.validStats));
+
   const local = new Map((await store.listBooks()).map(b => [b.id, b]));
   const removed = new Set(store.removals().map(r => r.id));
   const inCloud = new Map(cloud.books.filter(b => !b.deletedAt).map(b => [b.id, b]));
@@ -93,7 +96,7 @@ async function pass() {
   }));
 
   // Added here.
-  const onDevice = new Set(await store.listFiles());
+  const onDevice = await store.listFiles();
   const waiting = [...local.values()].filter(b => !inCloud.has(b.id) && onDevice.has(b.id)
     && !(cloud.books.some(c => c.id === b.id && c.deletedAt >= b.addedAt)));
   state.tooBig = [];
@@ -118,10 +121,10 @@ async function pass() {
 }
 
 async function upload(book) {
-  const buffer = await store.getFile(book.id);
-  if (!buffer) return false; // Removed while waiting its turn.
+  const [full, buffer] = await Promise.all([store.getBook(book.id), store.getFile(book.id)]);
+  if (!full || !buffer) return false; // Removed while waiting its turn.
   await call(`books/${book.id}/file`, { method: 'PUT', body: buffer });
-  const { id, addedAt, cover, ...details } = book;
+  const { id, addedAt, cover, ...details } = full;
   await sendJson(`books/${id}/details`, { ...details, cover: packCover(cover) }, 'PUT');
   await sendJson(`books/${id}`, { title: book.title.slice(0, 1000), author: book.author.slice(0, 1000), addedAt }, 'PUT');
   return true;
@@ -136,7 +139,7 @@ function packCover(buffer) {
 const unpackCover = text => (text ? Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer : null);
 
 async function makeRoom(inCloud) {
-  const files = new Set(await store.listFiles());
+  const files = await store.listFiles();
   const used = b => Math.max(store.getOpened(b.id), b.addedAt);
   const extra = (await store.listBooks()).filter(b => files.has(b.id)).sort((a, b) => used(b) - used(a)).slice(KEEP_ON_DEVICE);
   for (const { id } of extra) if (inCloud.has(id) && hooks.openBook() !== id) await store.dropFile(id);
@@ -156,6 +159,14 @@ async function syncProgress(entries) {
   }
   await push(store.allProgress().filter(mine => !(cloud.get(mine.id)?.updatedAt >= mine.updatedAt)));
   if (changed) hooks.onLibrary();
+}
+
+async function syncStats(records) {
+  const device = stats.device();
+  if (stats.setElsewhere(records.filter(r => r.device !== device))) { hooks.onLibrary(); hooks.onMarks(); }
+  const sent = new Map(records.filter(r => r.device === device).map(r => [r.id, r.updatedAt]));
+  const waiting = stats.ownRecords().filter(r => r.updatedAt > (sent.get(r.id) || 0));
+  for (let i = 0; i < waiting.length; i += 10) await sendJson('stats', { device, entries: waiting.slice(i, i + 10) });
 }
 
 async function push(entries, extra) {

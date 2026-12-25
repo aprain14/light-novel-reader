@@ -1,12 +1,18 @@
 import { buildChapter } from './chapter.js';
 import { openZip } from './epub.js';
+import { closeMarks, drawMarks, findMark, listMarks, openMarks, prepareSection, setMarking, setupMarks } from './marks.js';
+import * as stats from './stats.js';
 import * as store from './store.js';
 import { download, pushPlace } from './sync.js';
 import { $, toast } from './ui.js';
+import { keepAwake, letSleep } from './awake.js';
 
 const scroller = $('scroller');
 const content = $('content');
-let current = null; // { book, zip, css, index, release, anchor, ratio }
+// { book, zip, css, sections, index, anchor, ratio, moved }
+// `sections` are the chapters on the page, in order: [{ index, el, release }].
+// `index` is the chapter you're reading, or null while one is loading.
+let current = null;
 let loading = 0;    // Goes up with each chapter load, so a slow one can't overwrite a newer one.
 let returnTo = null;
 let saveTimer;
@@ -16,7 +22,8 @@ let settled = 0;         // Where the app itself last put the page, to tell your
    so it survives changes of text size, margins and screen rotation. */
 
 const LEAF = 'p,h1,h2,h3,h4,h5,h6,li,pre,tr,hr,img,div,dt,dd';
-const blocks = () => [...content.querySelectorAll(LEAF)].filter(el => !el.querySelector(LEAF));
+const reading = () => current.sections.find(s => s.index === current.index)?.el;
+const blocks = () => [...reading().querySelectorAll(LEAF)].filter(el => !el.querySelector(LEAF));
 // The reading line sits just under the top bar.
 const line = () => scroller.getBoundingClientRect().top + parseFloat(getComputedStyle(scroller).paddingTop);
 
@@ -26,17 +33,22 @@ function measure() {
   const i = list.findIndex(el => { const box = el.getBoundingClientRect(); return box.height && box.bottom > top; });
   const box = list[i]?.getBoundingClientRect();
   current.anchor = box ? { i, f: Math.max(0, (top - box.top) / box.height) } : null;
-  const room = scroller.scrollHeight - scroller.clientHeight;
-  current.ratio = room > 1 ? Math.min(1, Math.max(0, scroller.scrollTop / room)) : 1;
+  current.ratio = chapterRatio();
+}
+
+/** How far the chapter can scroll: from its first line at the top to its last line at the bottom. */
+const travel = box => box.height - (scroller.getBoundingClientRect().bottom - line());
+
+function chapterRatio() {
+  const box = reading().getBoundingClientRect();
+  return travel(box) > 1 ? Math.min(1, Math.max(0, (line() - box.top) / travel(box))) : 1;
 }
 
 function moveTo({ anchor, ratio }) {
-  const el = anchor && blocks()[anchor.i];
-  if (scroller.scrollHeight && ratio === 0) scroller.scrollTop = 0;
-  else if (el) {
-    const box = el.getBoundingClientRect();
-    scroller.scrollTop += box.top + anchor.f * box.height - line();
-  } else scroller.scrollTop = (ratio || 0) * (scroller.scrollHeight - scroller.clientHeight);
+  const el = ratio !== 0 && anchor && blocks()[anchor.i];
+  const box = (el || reading()).getBoundingClientRect();
+  const past = el ? anchor.f * box.height : (ratio || 0) * Math.max(0, travel(box));
+  scroller.scrollTop += box.top + past - line();
 }
 
 function save() {
@@ -61,7 +73,15 @@ function save() {
   pushPlace(book.id);
 }
 
+/** Fills the progress line. Runs on every scroll, so it only does cheap work. */
+function showChapterPlace() {
+  const ratio = chapterRatio();
+  $('line').style.setProperty('--done', ratio);
+  $('line').setAttribute('aria-valuenow', Math.round(ratio * 100));
+}
+
 function showWhere() {
+  showChapterPlace();
   const { book, index, ratio } = current;
   const percent = Math.round(((index + ratio) / book.spine.length) * 100);
   $('where').textContent = `${index + 1} of ${book.spine.length} · ${percent}%`;
@@ -69,62 +89,136 @@ function showWhere() {
 
 /* Chapters */
 
-async function imagesReady() {
+/** Waits for whatever could still move the text: pictures, and fonts being used for the first time. */
+async function layoutReady() {
   const waits = [...content.querySelectorAll('img')].map(img => img.decode().catch(() => {}));
+  waits.push(fontsReady());
   await Promise.race([Promise.all(waits), new Promise(done => setTimeout(done, 2500))]);
 }
 
-/** Opens a chapter at `place` ({anchor, ratio}), at `frag` (an id inside it), or at the top.
-    `restoring` means this is the place already saved, not a new one. */
-async function showChapter(index, { place, frag, restoring = false } = {}) {
-  const book = current;
-  const ticket = ++loading;
-  clearTimeout(saveTimer);
-  const spine = book.book.spine;
+function fontsReady() {
+  void content.offsetHeight; // Laying out the text is what makes the browser ask for its fonts.
+  return document.fonts.ready;
+}
+
+function buildSection(index) {
+  const { book, zip, css } = current;
   let built;
   try {
-    built = buildChapter(book.zip, spine[index].path, book.css);
+    built = buildChapter(zip, book.spine[index].path, css);
   } catch (err) {
     console.error(err);
     const note = document.createElement('p');
     note.textContent = "This chapter is damaged and can't be shown. You can still move to another chapter.";
     built = { content: note, release() {} };
   }
-  book.release?.();
-  book.release = built.release;
-  // Unset until the place is restored, so nothing saves a half-loaded position.
-  book.index = null;
-  content.replaceChildren(built.content);
-  addHeading(spine[index]);
-  scroller.scrollTop = 0;
+  const el = document.createElement('section');
+  el.className = 'chapter';
+  el.append(built.content);
+  addHeading(el, book.spine[index]);
+  prepareSection(el);
+  drawMarks({ index, el });
+  return { index, el, release: built.release };
+}
 
-  $('bar-title').textContent = spine[index].title || book.book.title;
+function clearSections(sections) {
+  for (const { el, release } of sections) { el.remove(); release(); }
+  current.sections = current.sections.filter(s => !sections.includes(s));
+}
+
+/** Removes other chapters from the page without moving the one you're reading. */
+function dropSections(sections) {
+  // Follows the text, because the first chapter on the page has no divider above it.
+  const text = blocks()[0] || reading();
+  const before = text.getBoundingClientRect().top;
+  clearSections(sections);
+  loadAhead();
+  scroller.scrollTop += text.getBoundingClientRect().top - before;
+  settled = scroller.scrollTop;
+}
+
+/** With continuous scroll on, keeps the next chapter ready below the one you're reading. */
+function loadAhead() {
+  const { sections, book } = current;
+  const lastChapter = book.spine.length - 1;
+  // A few at a time at most, in case a book has many empty chapters.
+  for (let added = 0; store.settings.continuous && added < 5; added++) {
+    const end = sections.at(-1);
+    const below = end.el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
+    const enough = end.index > current.index && below > scroller.clientHeight * 2;
+    if (end.index >= lastChapter || enough) break;
+    const next = buildSection(end.index + 1);
+    sections.push(next);
+    content.append(next.el);
+  }
+  const atEnd = sections.at(-1).index === lastChapter;
+  $('end-note').hidden = !atEnd;
+  $('next-big').hidden = atEnd;
+  document.querySelector('.chapter-end').hidden = store.settings.continuous && !atEnd;
+}
+
+/** Notices when scrolling has carried you into another chapter. */
+function followScroll() {
+  const top = line() + 1;
+  const here = current.sections.findLast(s => s.el.getBoundingClientRect().top <= top) || current.sections[0];
+  if (here.index === current.index) return;
+  clearReturn(); // You've read on, so there's no need to go back.
+  current.index = here.index;
+  current.ratio = chapterRatio();
+  showControls(here.index);
+  showWhere();
+}
+
+function showControls(index) {
+  const { spine, title } = current.book;
+  $('bar-title').textContent = spine[index].title || title;
   $('prev').disabled = $('prev-big').disabled = index === 0;
   $('next').disabled = index === spine.length - 1;
-  $('next-big').hidden = index === spine.length - 1;
-  $('end-note').hidden = index !== spine.length - 1;
+}
 
-  if (place || frag) await imagesReady();
+const findTarget = (el, frag) => el.querySelector(`#${CSS.escape(`c-${frag}`)}`);
+
+/** Opens a chapter at `place` ({anchor, ratio}), at `frag` (an id inside it), at the bookmark `mark`, or at the top.
+    `restoring` means this is the place already saved, not a new one. */
+async function showChapter(index, { place, frag, mark, restoring = false } = {}) {
+  const book = current;
+  const ticket = ++loading;
+  clearTimeout(saveTimer);
+  clearSections(book.sections);
+  // Unset until the place is restored, so nothing saves a half-loaded position.
+  book.index = null;
+  const section = buildSection(index);
+  book.sections = [section];
+  content.replaceChildren(section.el);
+  scroller.scrollTop = 0;
+  showControls(index);
+
+  if (place || frag || mark) await layoutReady();
   if (ticket !== loading || current !== book) return;
-  if (frag) {
-    const target = document.getElementById(`c-${frag}`);
-    if (target) scroller.scrollTop += target.getBoundingClientRect().top - line();
-  } else if (place) moveTo(place);
-  settled = scroller.scrollTop;
   book.index = index;
+  const go = () => {
+    const target = frag ? findTarget(section.el, frag) : mark && findMark(section.el, mark);
+    // Leaves the end of the paragraph above a bookmark in view.
+    if (target) scroller.scrollTop += target.getBoundingClientRect().top - line() - (mark ? 90 : 0);
+    else if (place) moveTo(place);
+  };
+  go();
+  loadAhead();
+  go(); // A place near the end of a chapter can only be reached once the next one is below it.
+  settled = scroller.scrollTop;
   book.moved = !restoring;
   save();
 }
 
 /** Some webnovel files leave the chapter name out of the text, so add it from the contents list. */
-function addHeading({ title, continued }) {
-  if (!title || continued || /^Section \d+$/.test(title) || content.querySelector('h1,h2,h3,h4,h5,h6')) return;
-  const start = content.textContent.trim().replace(/\s+/g, ' ').slice(0, 300).toLowerCase();
+function addHeading(el, { title, continued }) {
+  if (!title || continued || /^Section \d+$/.test(title) || el.querySelector('h1,h2,h3,h4,h5,h6')) return;
+  const start = el.textContent.trim().replace(/\s+/g, ' ').slice(0, 300).toLowerCase();
   if (!start || start.includes(title.toLowerCase())) return;
   const heading = document.createElement('h2');
   heading.textContent = title;
   heading.dataset.added = '';
-  content.prepend(heading);
+  el.prepend(heading);
 }
 
 function step(by) {
@@ -145,10 +239,47 @@ function followLink(link) {
   const { spine } = current.book;
   const index = spine.findIndex(s => s.path.toLowerCase() === link.dataset.path.toLowerCase());
   if (index < 0) { toast("That link points to a page this book doesn't include."); return; }
+  offerReturn();
+  showChapter(index, { frag: link.dataset.frag });
+}
+
+function offerReturn() {
   save();
   returnTo ??= { index: current.index, place: { anchor: current.anchor, ratio: current.ratio } };
   $('return-link').hidden = false;
-  showChapter(index, { frag: link.dataset.frag });
+}
+
+/* Bookmark list, beside the contents list */
+
+function showTab(name) {
+  for (const tab of $('toc-tabs').children) tab.setAttribute('aria-pressed', tab.value === name);
+  $('toc-list').hidden = $('toc-filter').hidden = name !== 'chapters';
+  $('mark-list').hidden = name !== 'bookmarks';
+}
+
+function fillMarkList() {
+  const { spine } = current.book;
+  const items = listMarks().map(({ key, index, text }) => {
+    const button = document.createElement('button');
+    const chapter = document.createElement('small');
+    chapter.textContent = spine[index].title || `Part ${index + 1}`;
+    button.append(text ? `After “${text.length === 40 ? `${text.replace(/ \S*$/, '')}…` : text}”` : 'After a picture', chapter);
+    button.onclick = () => {
+      $('toc').close();
+      offerReturn();
+      showChapter(index, { mark: key });
+    };
+    const item = document.createElement('li');
+    item.append(button);
+    return item;
+  });
+  if (!items.length) {
+    const none = document.createElement('li');
+    none.className = 'none';
+    none.textContent = 'No bookmarks in this book yet. Hold down between two paragraphs to add one.';
+    items.push(none);
+  }
+  $('mark-list').replaceChildren(...items);
 }
 
 /* Contents list */
@@ -159,7 +290,7 @@ function currentTocEntry() {
   toc.forEach((entry, i) => {
     if (entry.index > current.index) return;
     if (entry.index === current.index && entry.frag) {
-      const target = document.getElementById(`c-${entry.frag}`);
+      const target = findTarget(reading(), entry.frag);
       if (target && target.getBoundingClientRect().top > line() + 4) return;
     }
     if (found < 0 || entry.index >= toc[found].index) found = i;
@@ -185,6 +316,8 @@ function openToc() {
     item.append(button);
     return item;
   }));
+  fillMarkList();
+  showTab('chapters');
   $('toc').showModal();
   // Without this, iOS opens the keyboard over the list straight away.
   const active = $('toc-list').querySelector('[aria-current]');
@@ -215,7 +348,9 @@ function applyLook() {
   style.setProperty('--size', `${store.settings.size}px`);
   style.setProperty('--spacing', store.settings.spacing);
   style.setProperty('--margin', `${store.settings.margin}px`);
-  style.setProperty('--font', store.settings.font === 'sans' ? 'var(--ui)' : 'var(--serif)');
+  style.setProperty('--font', {
+    sans: 'var(--ui)', literata: 'Literata,var(--serif)', atkinson: 'Atkinson,var(--ui)',
+  }[store.settings.font] || 'var(--serif)');
   window.applyTheme(store.settings.theme);
   $('size-out').textContent = `${store.settings.size}`;
   $('smaller').disabled = store.settings.size <= 13;
@@ -231,13 +366,52 @@ function changeLook(key, value) {
   store.settings[key] = value;
   store.saveSettings();
   applyLook();
-  if (ready) hold(current);
+  if (!ready) return;
+  const { anchor, ratio, index } = current;
+  hold(current);
+  if (key !== 'font') return;
+  // A bundled font can arrive a moment later and shift the text again.
+  const before = current;
+  const top = scroller.scrollTop;
+  fontsReady().then(() => {
+    if (current === before && before.index === index && scroller.scrollTop === top) hold({ anchor, ratio });
+  });
 }
 
 /** Moves back to a known place after the layout shifts, without counting it as scrolling. */
 function hold(place) {
   moveTo(place);
+  loadAhead();
+  moveTo(place);
   settled = scroller.scrollTop;
+  showChapterPlace();
+}
+
+/** You're still reading: keep the screen on and count the time. */
+function active() {
+  keepAwake();
+  stats.noteReading();
+}
+
+/* Settings */
+
+function changeSetting(key, on) {
+  store.settings[key] = on;
+  store.saveSettings();
+  if (key === 'awake') { if (on) keepAwake(); else letSleep(); }
+  if (key === 'continuous' && current && current.index !== null) {
+    save();
+    dropSections(on ? [] : current.sections.filter(s => s.index !== current.index));
+    showChapterPlace();
+  }
+}
+
+/** After a long read, drops chapters far above you. Only while the app is hidden, because
+    moving the page during a scroll would make it jump. */
+function tidy() {
+  if (!current || current.index === null) return;
+  const old = current.sections.filter(s => s.index < current.index - 5);
+  if (old.length) dropSections(old);
 }
 
 /* Opening and closing */
@@ -255,17 +429,22 @@ export function offerPlace(theirs) {
   });
 }
 
-export async function openReader(book) {
-  const file = await store.getFile(book.id) || await download(book.id);
+export async function openReader({ id }) {
+  const [book, saved] = await Promise.all([store.getBook(id), store.getFile(id)]);
+  if (!book) throw new Error('This book is no longer in the library');
+  const file = saved || await download(id);
   store.noteOpened(book.id);
   const progress = store.getProgress(book.id);
-  current = { book, zip: openZip(file), css: new Map(), index: null };
+  current = { book, zip: openZip(file), css: new Map(), sections: [], index: null };
+  openMarks(book, () => current?.sections || []);
   clearReturn();
   store.setOpenBook(book.id);
   $('library').hidden = true;
   $('reader').hidden = false;
   $('reader').classList.add('bars');
   scroller.focus({ preventScroll: true });
+  keepAwake();
+  stats.startReading(book);
   await showChapter(progress ? store.locate(book, progress) : 0, { place: progress, restoring: Boolean(progress) });
 }
 
@@ -274,23 +453,39 @@ export function closeReader() {
   save();
   pushPlace(current.book.id, true);
   loading++;
-  current.release?.();
+  closeMarks();
+  clearSections(current.sections);
   current = null;
+  letSleep();
+  stats.stopReading();
   store.setOpenBook(null);
   content.replaceChildren();
-  for (const id of ['toc', 'look']) $(id).close();
+  for (const id of ['toc', 'look', 'settings']) $(id).close();
   $('reader').hidden = true;
   $('library').hidden = false;
 }
 
 export function setupReader() {
   applyLook();
+  setupMarks(); // Before the tap handler below, so a hold isn't also taken as a tap.
   $('close-book').onclick = () => history.back();
   $('prev').onclick = $('prev-big').onclick = () => step(-1);
   $('next').onclick = $('next-big').onclick = () => step(1);
   $('open-toc').onclick = openToc;
   $('toc-filter').oninput = filterToc;
+  $('toc-tabs').onclick = event => event.target.value && showTab(event.target.value);
   $('open-look').onclick = () => $('look').showModal();
+  $('open-settings').onclick = () => $('settings').showModal();
+  for (const box of document.querySelectorAll('[data-toggle]')) {
+    box.checked = store.settings[box.dataset.toggle];
+    box.onchange = () => changeSetting(box.dataset.toggle, box.checked);
+  }
+  if (!navigator.wakeLock) {
+    const box = document.querySelector('[data-toggle=awake]');
+    box.checked = false;
+    box.disabled = true;
+    $('awake-note').textContent = 'This phone or browser version does not support it.';
+  }
   $('smaller').onclick = () => changeLook('size', store.settings.size - 1);
   $('larger').onclick = () => changeLook('size', store.settings.size + 1);
   for (const group of document.querySelectorAll('[data-setting]')) {
@@ -310,6 +505,7 @@ export function setupReader() {
   });
   // A tap on the page shows or hides the bars, unless it hit a control or selected text.
   scroller.addEventListener('click', event => {
+    if (current) active();
     if (event.target.closest('a,button') || !getSelection().isCollapsed) return;
     $('reader').classList.toggle('bars');
   });
@@ -318,9 +514,14 @@ export function setupReader() {
   scroller.addEventListener('scroll', () => {
     const down = scroller.scrollTop - lastTop;
     lastTop = scroller.scrollTop;
-    if (!current || current.index === null || Math.abs(lastTop - settled) < 2) return;
+    if (!current || current.index === null) return;
+    if (Math.abs(lastTop - settled) < 2) { showChapterPlace(); return; }
     settled = -10;
     current.moved = true;
+    followScroll();
+    loadAhead();
+    showChapterPlace();
+    active();
     if (down > 6) $('reader').classList.remove('bars');
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, 250);
@@ -334,10 +535,14 @@ export function setupReader() {
   }).observe(scroller);
 
   const leaving = () => { save(); if (current) pushPlace(current.book.id, true); };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) leaving(); });
-  addEventListener('pagehide', leaving);
+  document.addEventListener('visibilitychange', () => { 
+    if (document.hidden) { leaving(); tidy(); stats.pauseReading(); }
+    else if (current) { stats.resumeReading(); keepAwake(); }
+  });
+  addEventListener('pagehide', () => { leaving(); if (!document.hidden) stats.pauseReading(); });
   document.addEventListener('keydown', event => {
     if (!current || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape') setMarking(false);
     if (event.key === 'ArrowLeft') step(-1);
     if (event.key === 'ArrowRight') step(1);
   });

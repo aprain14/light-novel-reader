@@ -24,11 +24,19 @@ export function toast(message, action) {
   $('toast').hidden = false;
 }
 
-/** Asks a question. Resolves to the chosen value, or null if dismissed. */
-export function ask(title, body, choices) {
+/** Asks a question. Resolves to the chosen value, or null if dismissed. `facts` is an optional list of [name, value]. */
+export function ask(title, body, choices, facts = []) {
   const dialog = $('ask');
   $('ask-h').textContent = title;
   $('ask-body').textContent = body;
+  $('ask-facts').hidden = !facts.length;
+  $('ask-facts').replaceChildren(...facts.map(([name, value]) => {
+    const row = document.createElement('div');
+    row.append(document.createElement('dt'), document.createElement('dd'));
+    row.children[0].textContent = name;
+    row.children[1].textContent = value;
+    return row;
+  }));
   return new Promise(resolve => {
     let answer = null;
     $('ask-actions').replaceChildren(...choices.map(({ label, value, primary }) => {
@@ -65,3 +73,62 @@ export async function giveFile(file) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
 }
+
+/* Drop-down menus. The iPhone's own picker ignores taps while it slides away, so these open and
+   close at once, and tapping another menu while one is open goes straight to it. */
+let openPicker = null;
+let swallowClick = false;
+
+function closePicker() {
+  if (!openPicker) return;
+  openPicker.querySelector('.options').hidden = true;
+  openPicker.querySelector('.picked').setAttribute('aria-expanded', 'false');
+  openPicker = null;
+}
+
+/** Sets up one menu. Returns a function that shows a value as chosen. */
+export function setupPicker(id, onPick) {
+  const picker = $(id);
+  const now = picker.querySelector('.picked');
+  const options = [...picker.querySelectorAll('.options button')];
+  now.onclick = () => {
+    const wasOpen = openPicker === picker;
+    closePicker();
+    if (wasOpen) return;
+    openPicker = picker;
+    picker.querySelector('.options').hidden = false;
+    now.setAttribute('aria-expanded', 'true');
+    options.find(o => o.ariaChecked === 'true')?.focus({ preventScroll: true });
+  };
+  for (const option of options) {
+    option.onclick = () => {
+      closePicker();
+      now.focus({ preventScroll: true });
+      onPick(option.value);
+    };
+  }
+  picker.addEventListener('keydown', event => {
+    if (openPicker !== picker) return;
+    if (event.key === 'Escape') { closePicker(); now.focus(); }
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    options.at((options.indexOf(document.activeElement) + by) % options.length).focus();
+  });
+  return value => {
+    for (const option of options) option.setAttribute('aria-checked', option.value === value);
+    now.textContent = options.find(o => o.value === value)?.textContent || '';
+  };
+}
+
+// Tapping elsewhere closes the menu, without also opening the book under your finger.
+document.addEventListener('pointerdown', event => {
+  swallowClick = Boolean(openPicker) && !event.target.closest('.picker');
+  if (swallowClick) closePicker();
+}, true);
+document.addEventListener('click', event => {
+  if (!swallowClick) return;
+  swallowClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}, true);

@@ -15,6 +15,7 @@
   <link rel="icon" href="favicon.ico" sizes="32x32">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <script src="js/theme.js"></script>
+  <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="js/app.js"></script>
 </head>
@@ -44,6 +45,19 @@
     <p>Save an EPUB to the Files app on your phone, then add it here.</p>
     <button class="btn primary" id="add-first">Add your first book</button>
   </div>
+  <div id="arrange" class="arrange" hidden>
+    <div class="picker" id="filter">
+      <span id="filter-label">Show</span>
+      <button class="picked" id="filter-now" aria-haspopup="menu" aria-expanded="false" aria-labelledby="filter-label filter-now"></button>
+      <div class="options" role="menu" aria-labelledby="filter-label" hidden><button role="menuitemradio" value="all">All books</button><button role="menuitemradio" value="reading">Reading</button><button role="menuitemradio" value="new">Not started</button><button role="menuitemradio" value="hold">On hold</button><button role="menuitemradio" value="finished">Finished</button></div>
+    </div>
+    <div class="picker" id="sort">
+      <span id="sort-label">Sort by</span>
+      <button class="picked" id="sort-now" aria-haspopup="menu" aria-expanded="false" aria-labelledby="sort-label sort-now"></button>
+      <div class="options" role="menu" aria-labelledby="sort-label" hidden><button role="menuitemradio" value="recent">Recently read</button><button role="menuitemradio" value="added">Recently added</button><button role="menuitemradio" value="title">Title</button><button role="menuitemradio" value="author">Author</button><button role="menuitemradio" value="progress">Progress</button></div>
+    </div>
+  </div>
+  <div id="no-matches" class="empty" hidden><p></p><button class="btn" id="show-all">Show all books</button></div>
   <ul id="books" class="books"></ul>
 </main>
 
@@ -53,10 +67,12 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
     </button>
     <div class="bar-title" id="bar-title"></div>
-    <button class="icon-btn" id="open-toc" aria-label="Chapters">
+    <button class="icon-btn" id="open-toc" aria-label="Chapters and bookmarks">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9"/></svg>
     </button>
-    <button class="icon-btn" id="open-look" aria-label="Text and theme"><span aria-hidden="true">Aa</span></button>
+    <button class="icon-btn" id="open-settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
   </header>
 
   <div id="scroller" tabindex="-1">
@@ -68,13 +84,16 @@
     </nav>
   </div>
 
+  <button class="btn primary" id="exit-marking" hidden>Exit</button>
   <button class="btn primary" id="return-link" hidden>Return to where you were</button>
 
   <footer class="bar bottom">
+    <div id="line" role="progressbar" aria-label="Progress in this chapter" aria-valuemin="0" aria-valuemax="100"></div>
     <button class="icon-btn" id="prev" aria-label="Previous chapter">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
     </button>
     <div id="where"></div>
+    <button class="icon-btn" id="open-look" aria-label="Text and theme"><span aria-hidden="true">Aa</span></button>
     <button class="icon-btn" id="next" aria-label="Next chapter">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>
@@ -83,10 +102,14 @@
 
 <div id="fade" aria-hidden="true"></div>
 
-<dialog id="toc" class="sheet tall" aria-labelledby="toc-h">
-  <div class="sheet-head"><h2 id="toc-h">Chapters</h2><button class="btn" data-close>Done</button></div>
+<dialog id="toc" class="sheet tall" aria-label="Chapters and bookmarks">
+  <div class="sheet-head">
+    <div class="seg" id="toc-tabs"><button value="chapters">Chapters</button><button value="bookmarks">Bookmarks</button></div>
+    <button class="btn" data-close>Done</button>
+  </div>
   <input type="search" id="toc-filter" placeholder="Find a chapter" aria-label="Find a chapter" autocomplete="off">
-  <ol id="toc-list"></ol>
+  <ol id="toc-list" class="jump-list"></ol>
+  <ol id="mark-list" class="jump-list" hidden></ol>
 </dialog>
 
 <dialog id="look" class="sheet" aria-labelledby="look-h">
@@ -99,13 +122,24 @@
     <div class="stepper"><button class="btn" id="smaller" aria-label="Smaller text">A−</button><output id="size-out"></output><button class="btn" id="larger" aria-label="Larger text">A+</button></div></div>
   <div class="row"><span id="l-font">Font</span>
     <div class="seg" role="group" aria-labelledby="l-font" data-setting="font">
-      <button value="serif">Serif</button><button value="sans">Sans</button></div></div>
+      <button value="serif">Serif</button><button value="literata">Literata</button><button value="sans">Sans</button><button value="atkinson">Atkinson</button></div></div>
   <div class="row"><span id="l-lh">Line spacing</span>
     <div class="seg" role="group" aria-labelledby="l-lh" data-setting="spacing">
       <button value="1.4">Tight</button><button value="1.65">Normal</button><button value="1.9">Loose</button></div></div>
   <div class="row"><span id="l-m">Margins</span>
     <div class="seg" role="group" aria-labelledby="l-m" data-setting="margin">
       <button value="14">Narrow</button><button value="22">Normal</button><button value="36">Wide</button></div></div>
+</dialog>
+
+<dialog id="settings" class="sheet" aria-labelledby="settings-h">
+  <div class="sheet-head"><h2 id="settings-h">Settings</h2><button class="btn" data-close>Done</button></div>
+  <label class="toggle"><span>Continuous scroll<small>Keep scrolling to go straight into the next chapter.</small></span>
+    <input type="checkbox" role="switch" data-toggle="continuous"></label>
+  <label class="toggle"><span>Keep screen on<small id="awake-note">The screen won't lock while you read. It can lock again after 10 minutes without a touch.</small></span>
+    <input type="checkbox" role="switch" data-toggle="awake"></label>
+  <h3>Bookmarks</h3>
+  <p class="quiet">Tap the grey lines between paragraphs to bookmark them. While reading, you can also hold down between two paragraphs to add or remove a bookmark. A fast scroll stops when a bookmark reaches the middle of the screen. To jump to one, open the chapter list.</p>
+  <button class="btn wide" id="start-marking">Add bookmarks</button>
 </dialog>
 
 <dialog id="data" class="sheet" aria-labelledby="data-h">
@@ -115,7 +149,7 @@
   <button class="btn primary wide" id="sync-now">Sync now</button>
   <button class="btn primary wide" id="sign-in">Sign in</button>
   <h3>Progress file</h3>
-  <p>Saves your place in every book, as a spare backup or to move to another copy of this app.</p>
+  <p>Saves your place and reading stats, as a spare backup or to move to another copy of this app.</p>
   <button class="btn wide" id="export">Save progress file</button>
   <button class="btn wide" id="restore">Restore from a progress file</button>
   <p id="data-status" role="status"></p>
@@ -135,7 +169,7 @@
 </dialog>
 
 <dialog id="ask" class="sheet" aria-labelledby="ask-h">
-  <h2 id="ask-h"></h2><p id="ask-body"></p><div id="ask-actions"></div>
+  <h2 id="ask-h"></h2><p id="ask-body"></p><dl id="ask-facts" class="facts" hidden></dl><div id="ask-actions"></div>
 </dialog>
 
 <div id="toast" role="status" hidden><span></span><button class="btn" hidden></button></div>

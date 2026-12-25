@@ -39,41 +39,84 @@ async function run(stores, mode, work) {
   });
 }
 
-export const listBooks = () => run(['books'], 'readonly', tx => tx.objectStore('books').getAll());
-/** Which books have their EPUB on this device, not just in the cloud. */
-export const listFiles = () => run(['files'], 'readonly', tx => tx.objectStore('files').getAllKeys());
-export const saveFile = (id, buffer) => run(['files'], 'readwrite', tx => { tx.objectStore('files').put(buffer, id); });
-export const dropFile = id => run(['files'], 'readwrite', tx => { tx.objectStore('files').delete(id); });
+/* A light copy of the library stays in memory: everything the library screen needs, without the
+   chapter lists. Those can hold thousands of entries per book, and reading them all again for
+   every tap made sorting, filtering and holding slow. */
+let shelf = null; // Promise of a Map: id -> light copy
+let files = null; // Promise of a Set: ids of the books whose EPUB is on this device
+
+const lightCopy = ({ id, title, author, addedAt, size, cover, spine }) => ({ id, title, author, addedAt, size, cover, chapters: spine.length });
+const forget = () => { shelf = files = null; };
+
+// Another open tab may change the library too.
+const tabs = 'BroadcastChannel' in globalThis ? new BroadcastChannel('library') : null;
+if (tabs) tabs.onmessage = forget;
+
+/** Saves to the database, then makes the same change to the copies in memory. */
+async function change(work, update) {
+  try {
+    await run(['books', 'files'], 'readwrite', work);
+    if (shelf || files) update(await shelf ?? new Map(), await files ?? new Set());
+  } catch (err) {
+    forget();
+    throw err;
+  } finally {
+    tabs?.postMessage('changed');
+  }
+}
+
+/** Every book, as light copies. Use getBook for the chapters. */
+export async function listBooks() {
+  shelf ??= run(['books'], 'readonly', tx => tx.objectStore('books').getAll())
+    .then(books => new Map(books.map(b => [b.id, lightCopy(b)])));
+  try { return [...(await shelf).values()]; } catch (err) { forget(); throw err; }
+}
+export const getBook = id => run(['books'], 'readonly', tx => tx.objectStore('books').get(id));
+
+/** The ids of the books that have their EPUB on this device, not just in the cloud. */
+export async function listFiles() {
+  files ??= run(['files'], 'readonly', tx => tx.objectStore('files').getAllKeys()).then(ids => new Set(ids));
+  try { return new Set(await files); } catch (err) { forget(); throw err; }
+}
 export const getFile = id => run(['files'], 'readonly', tx => tx.objectStore('files').get(id));
+export const saveFile = (id, buffer) => change(tx => { tx.objectStore('files').put(buffer, id); }, (_, has) => has.add(id));
+export const dropFile = id => change(tx => { tx.objectStore('files').delete(id); }, (_, has) => has.delete(id));
 
 /** Saves a book and, in the same step, removes the older copy it replaces. */
-export const saveBook = (book, buffer, replacesId) => run(['books', 'files'], 'readwrite', tx => {
+export const saveBook = (book, buffer, replacesId) => change(tx => {
   if (replacesId) {
     tx.objectStore('books').delete(replacesId);
     tx.objectStore('files').delete(replacesId);
   }
   if (buffer) tx.objectStore('files').put(buffer, book.id);
   tx.objectStore('books').put(book);
+}, (books, has) => {
+  books.delete(replacesId);
+  has.delete(replacesId);
+  books.set(book.id, lightCopy(book));
+  if (buffer) has.add(book.id);
 });
 
-export const deleteBook = id => run(['books', 'files'], 'readwrite', tx => {
+export const deleteBook = id => change(tx => {
   tx.objectStore('books').delete(id);
   tx.objectStore('files').delete(id);
-});
+}, (books, has) => { books.delete(id); has.delete(id); });
 
-function read(key) {
+export function read(key) {
   try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
 }
-const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+export const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 
-const defaults = { theme: 'auto', size: 19, font: 'serif', spacing: '1.65', margin: '22' };
+const defaults = { theme: 'auto', size: 19, font: 'serif', spacing: '1.65', margin: '22', continuous: true, awake: true, sort: 'recent', filter: 'all' };
 export const settings = { ...defaults, ...read('settings') };
 export function saveSettings() { write('settings', settings); }
 
 export const getProgress = id => read(`progress:${id}`);
 export const setProgress = entry => write(`progress:${entry.id}`, entry);
 const keysWith = prefix => Object.keys(localStorage).filter(k => k.startsWith(prefix));
-export const allProgress = () => keysWith('progress:').map(read).filter(Boolean);
+export const valuesOf = prefix => keysWith(prefix).map(read).filter(Boolean);
+export const removeKeys = prefix => keysWith(prefix).forEach(key => localStorage.removeItem(key));
+export const allProgress = () => valuesOf('progress:');
 
 /* Notes that sync needs. */
 // The version of each book's progress that this device last saw in the cloud.
@@ -90,8 +133,10 @@ export const setAccount = name => write('account', name);
 
 /** Clears one person's library from this device. Text and theme settings stay. */
 export async function wipe() {
-  await run(['books', 'files'], 'readwrite', tx => { tx.objectStore('books').clear(); tx.objectStore('files').clear(); });
-  for (const key of ['progress:', 'seen:', 'removed:', 'opened:'].flatMap(keysWith)) localStorage.removeItem(key);
+  await change(tx => { tx.objectStore('books').clear(); tx.objectStore('files').clear(); }, (books, has) => { books.clear(); has.clear(); });
+  ['progress:', 'seen:', 'removed:', 'opened:', 'stats:', 'stats-elsewhere:'].forEach(removeKeys);
+  // A new name, so this device's next statistics don't replace the ones already in the cloud.
+  localStorage.removeItem('device');
   localStorage.removeItem('account');
   localStorage.removeItem('open-book');
 }
@@ -111,10 +156,9 @@ export function locate(book, progress) {
   return Math.max(0, Math.min(progress.index || 0, spine.length - 1));
 }
 
-export const sameWork = (a, b) => {
-  const key = x => `${x.title}|${x.author}`.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
-  return key(a) === key(b);
-};
+/** The same for every EPUB of one novel, however many chapters each has. */
+export const workKey = x => `${x.title}|${x.author}`.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').slice(0, 300);
+export const sameWork = (a, b) => workKey(a) === workKey(b);
 
 const isText = v => typeof v === 'string';
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);

@@ -14,7 +14,7 @@ const PORT = 8799;
 const URL_ = `http://localhost:${PORT}/`;
 let server, browser, context, page, errors;
 
-const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 'image/png', webmanifest: 'application/manifest+json' };
+const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
 const dist = new URL('../dist/', import.meta.url);
 
 before(async () => {
@@ -259,4 +259,610 @@ test('the strip behind the clock matches the page in every theme', async () => {
     await scrollTo(712);
     await shot(`strip-${theme}`);
   }
+});
+
+test('the progress line fills through the chapter, and shows only with the bars', async () => {
+  await add('a.epub', makeEpub());
+  await openFirst();
+  const filled = () => page.evaluate(() => Number(document.getElementById('line').style.getPropertyValue('--done')));
+  assert.equal(await filled(), 0);
+  await scrollTo(2000);
+  assert.equal(await page.locator('#line').isVisible(), false, 'hidden while reading');
+  await showBars();
+  await page.locator('#line').waitFor({ state: 'visible' }); // A tap brings it back.
+  await page.waitForTimeout(250);
+  await shot('line');
+  const part = await filled();
+  assert.ok(part > 0.2 && part < 0.6);
+  assert.equal(await page.textContent('#where'), '1 of 30 · 1%', 'the line has no numbers of its own');
+  await page.locator('#line').click({ position: { x: 380, y: 1 }, force: true });
+  await page.waitForTimeout(300);
+  assert.equal(await filled(), part, 'tapping it does nothing');
+  await page.evaluate(() => { const end = document.querySelector('.chapter').getBoundingClientRect().bottom; document.getElementById('scroller').scrollTop += end - innerHeight + 5; });
+  await page.waitForTimeout(400);
+  assert.equal(await filled(), 1);
+  await showBars();
+  await page.click('#next');
+  await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('2 of'));
+  assert.equal(await filled(), 0, 'starts again in the next chapter');
+  assert.deepEqual(errors, []);
+});
+
+test('all four fonts load, work offline and keep the place', async () => {
+  await add('a.epub', makeEpub({ first: '<p><i>Slanted</i> <b>heavy</b></p>' }));
+  await openFirst();
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await context.setOffline(true);
+  await page.reload();
+  await page.locator('#where:not(:empty)').waitFor(); // It reopens the book by itself.
+  await scrollTo(1500);
+  const place = await reading();
+  for (const font of ['literata', 'atkinson', 'sans', 'serif']) {
+    await showBars();
+    await page.click('#open-look');
+    await page.click(`#look [value=${font}]`);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(100);
+    if (font === 'atkinson') await shot('fonts');
+    await page.click('#look [data-close]');
+    assert.equal(await reading(), place, font);
+    await shot(`font-${font}`);
+  }
+  const loaded = await page.evaluate(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family));
+  assert.ok(loaded.includes('Literata') && loaded.includes('Atkinson'));
+  assert.deepEqual(errors, []);
+});
+
+const setting = async (name, on) => {
+  await showBars();
+  await page.click('#open-settings');
+  await page.locator(`[data-toggle=${name}]`).setChecked(on);
+  await page.click('#settings [data-close]');
+};
+const title = () => page.textContent('#bar-title');
+/** Scrolls like a finger would, in small steps, until a chapter comes up. */
+const scrollInto = chapter => page.evaluate(async n => {
+  const scroller = document.getElementById('scroller');
+  for (let i = 0; i < 400; i++) {
+    if (document.getElementById('where').textContent.startsWith(`${n} of`)) return true;
+    scroller.scrollTop += 300;
+    await new Promise(done => setTimeout(done, 16));
+  }
+  return false;
+}, chapter);
+
+test('continuous scroll carries on into the next chapters and remembers the place', async () => {
+  await add('a.epub', makeEpub({ chapters: 12 }));
+  await openFirst();
+  assert.equal(await page.locator('.chapter-end').isVisible(), false);
+  assert.ok(await scrollInto(4));
+  await page.waitForTimeout(400);
+  assert.match(await title(), /^Chapter 4/);
+  await scrollTo(await page.evaluate(() => document.getElementById('scroller').scrollTop + 900));
+  const place = await page.evaluate(() => {
+    const top = document.getElementById('scroller').getBoundingClientRect().top + 64;
+    return [...document.querySelectorAll('.chapter p')].find(p => p.getBoundingClientRect().bottom > top).textContent.slice(0, 26);
+  });
+  assert.match(place, /^Chapter 4/);
+  await showBars();
+  await page.waitForTimeout(250);
+  await shot('settings-bars');
+  await page.click('#open-settings');
+  await shot('settings');
+  await page.click('#settings [data-close]');
+
+  // Changing the text size reflows every loaded chapter, and must not move the page.
+  const here = () => page.evaluate(() => {
+    const top = document.getElementById('scroller').getBoundingClientRect().top + 64;
+    return [...document.querySelectorAll('.chapter p')].find(p => p.getBoundingClientRect().bottom > top).textContent.slice(0, 26);
+  });
+  await page.click('#open-look');
+  for (let i = 0; i < 3; i++) await page.click('#larger');
+  await page.click('#look [data-close]');
+  assert.equal(await here(), place);
+
+  const top = () => page.evaluate(t => [...document.querySelectorAll('.chapter p')].find(p => p.textContent.startsWith(t)).getBoundingClientRect().top, place);
+  const before = await top();
+  await setting('continuous', false);
+  assert.equal(await here(), place, 'turning it off keeps the place');
+  assert.ok(Math.abs(await top() - before) < 2, 'to the line');
+  assert.equal(await page.locator('.chapter').count(), 1);
+  assert.equal(await page.locator('.chapter-end').isHidden(), false);
+  await setting('continuous', true);
+  assert.equal(await here(), place, 'and so does turning it back on');
+  assert.ok(await page.locator('.chapter').count() > 1);
+
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('4 of'));
+  assert.equal(await here(), place, 'after reopening');
+
+  assert.ok(await scrollInto(12));
+  await scrollTo(999999);
+  assert.equal(await page.locator('#end-note').isVisible(), true);
+  await showBars();
+  assert.match(await where(), /^12 of 12 · 100%/);
+  assert.deepEqual(errors, []);
+});
+
+test('a place at the very end of a chapter is restored', async () => {
+  await add('a.epub', makeEpub({ chapters: 5 }));
+  await openFirst();
+  // The last line of chapter 1 sits at the reading line, with chapter 2 filling the screen.
+  await page.evaluate(() => {
+    const last = [...document.querySelectorAll('.chapter')][0].lastElementChild;
+    document.getElementById('scroller').scrollTop += last.getBoundingClientRect().bottom - 64 - 20;
+  });
+  await page.waitForTimeout(500);
+  assert.match(await reading(), /Chapter 1, paragraph 40/);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('1 of'));
+  assert.match(await reading(), /Chapter 1, paragraph 40/);
+});
+
+test('long sessions drop old chapters without moving the page', async () => {
+  await add('a.epub', makeEpub({ chapters: 15 }));
+  await openFirst();
+  assert.ok(await scrollInto(9));
+  await page.waitForTimeout(400);
+  const before = await page.evaluate(() => {
+    const read = () => { const p = [...document.querySelectorAll('.chapter p')].find(e => e.getBoundingClientRect().bottom > 64); return [p.textContent.slice(0, 26), Math.round(p.getBoundingClientRect().top)]; };
+    const first = read();
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return { first, second: read(), chapter: document.querySelector('.chapter').textContent.trim().slice(0, 9) };
+  });
+  assert.equal(before.first[0], before.second[0]);
+  assert.ok(Math.abs(before.first[1] - before.second[1]) <= 1);
+  assert.equal(before.chapter, 'Chapter 4');
+});
+
+test('the screen stays on while reading, unless turned off', async () => {
+  await page.addInitScript(() => {
+    window.held = 0;
+    Object.defineProperty(navigator, 'wakeLock', { value: { request: async () => {
+      window.held++;
+      return { released: false, async release() { if (!this.released) { this.released = true; window.held--; } } };
+    } } });
+  });
+  await page.reload();
+  await add('a.epub', makeEpub());
+  const held = () => page.evaluate(() => window.held);
+  await page.locator('.open').waitFor();
+  assert.equal(await held(), 0, 'not in the library');
+  await openFirst();
+  assert.equal(await held(), 1);
+  await setting('awake', false);
+  assert.equal(await held(), 0);
+  await scrollTo(500);
+  assert.equal(await held(), 0);
+  await setting('awake', true);
+  assert.equal(await held(), 1);
+  await page.click('#close-book');
+  await page.locator('#library').waitFor();
+  assert.equal(await held(), 0);
+  await page.reload();
+  await openFirst();
+  assert.equal(await page.locator('[data-toggle=awake]').isChecked(), true);
+  assert.deepEqual(errors, []);
+});
+
+/** Pretends some time has passed. */
+const wait = minutes => page.evaluate(m => { const now = Date.now; const extra = m * 60000; Date.now = () => now() + extra; }, minutes);
+const facts = async title => {
+  await page.getByRole('button', { name: `Options for ${title}` }).click();
+  const found = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('#ask-facts div')].map(d => [d.children[0].textContent, d.children[1].textContent])));
+  return found;
+};
+const cancel = () => page.locator('#ask-actions').getByText('Cancel').click();
+const pick = async (menu, value) => { await page.click(`#${menu}-now`); await page.click(`#${menu} [value=${value}]`); };
+const titles = () => page.evaluate(() => [...document.querySelectorAll('.book b')].map(b => b.textContent));
+
+test('sorts and filters the library', async () => {
+  for (const [title, author] of [['Volume 10', 'Zed'], ['Volume 2', 'Ada'], ['apple', 'Moe']]) {
+    await add('a.epub', makeEpub({ title, author, chapters: 3 }));
+    await page.locator('.open', { hasText: title }).waitFor();
+  }
+  const sort = async by => { await pick('sort', by); await page.waitForTimeout(150); return titles(); };
+  const filter = async by => { await pick('filter', by); await page.waitForTimeout(150); return titles(); };
+  assert.deepEqual(await sort('added'), ['apple', 'Volume 2', 'Volume 10']);
+  assert.deepEqual(await sort('title'), ['apple', 'Volume 2', 'Volume 10'], '2 comes before 10');
+  assert.deepEqual(await sort('author'), ['Volume 2', 'apple', 'Volume 10']);
+
+  const openBook = async title => { await page.locator('.open', { hasText: title }).click(); await page.locator('#where:not(:empty)').waitFor(); };
+  await openBook('Volume 10');
+  await page.click('#close-book');
+  await openBook('Volume 2');
+  await scrollInto(3);
+  await scrollTo(999999);
+  await showBars();
+  await page.click('#close-book');
+  await page.locator('.ribbon', { hasText: '100%' }).waitFor();
+  assert.deepEqual(await sort('progress'), ['Volume 2', 'Volume 10', 'apple']);
+  assert.deepEqual(await filter('finished'), ['Volume 2']);
+  assert.deepEqual(await filter('reading'), ['Volume 10']);
+  assert.deepEqual(await filter('new'), ['apple']);
+  assert.deepEqual(await filter('hold'), []);
+  await page.getByText('No books on hold').waitFor();
+  await shot('no-matches');
+  await page.click('#show-all');
+  await page.locator('.book').nth(2).waitFor();
+  await shot('arrange');
+
+  await facts('Volume 10');
+  await page.getByRole('button', { name: 'Put on hold' }).click();
+  await page.getByText('On hold · Chapter 1').waitFor();
+  assert.deepEqual(await filter('hold'), ['Volume 10']);
+  await page.reload();
+  await page.locator('.book').waitFor();
+  assert.deepEqual(await titles(), ['Volume 10'], 'the choice is remembered');
+
+  // Reading it again takes it off hold, but only opening it does not.
+  await openBook('Volume 10');
+  await page.click('#close-book');
+  await page.locator('#library').waitFor();
+  assert.deepEqual(await titles(), ['Volume 10']);
+  await openBook('Volume 10');
+  await scrollTo(900);
+  await showBars();
+  await page.click('#close-book');
+  await page.getByText('No books on hold').waitFor();
+
+  await add('a.epub', makeEpub({ title: 'Brand New', chapters: 2 }));
+  await page.locator('.open', { hasText: 'Brand New' }).waitFor();
+  assert.equal(await page.textContent('#filter-now'), 'All books', 'a new book is never hidden by the filter');
+  assert.deepEqual(errors, []);
+});
+
+test('counts reading time and chapters for each book', async () => {
+  await add('a.epub', makeEpub({ chapters: 5 }));
+  await page.locator('.open').waitFor();
+  assert.deepEqual(await facts('The Lantern Road'), { 'Chapters read': '0 of 5', 'Time read': 'None yet' });
+  await cancel();
+  await openFirst();
+  for (const y of [300, 600, 900]) { await wait(1); await scrollTo(y); }
+  await wait(45); // Asleep: only two minutes of this count.
+  await scrollTo(1200);
+  await scrollInto(3);
+  await page.waitForTimeout(400);
+  await showBars();
+  await page.click('#close-book');
+  await page.locator('.ribbon').waitFor();
+  const first = await facts('The Lantern Road');
+  assert.deepEqual(first, { 'Chapters read': '2 of 5', 'Time read': '5 min' });
+  await cancel();
+
+  // Time from earlier days adds up.
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(k => k.startsWith('stats:'));
+    const record = JSON.parse(localStorage.getItem(key));
+    const day = back => { const d = new Date(); d.setDate(d.getDate() - back); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-'); };
+    for (const back of [1, 2, 5, 6, 7, 8]) record.days[day(back)] = 3600;
+    record.days[day(3)] = 5;
+    localStorage.setItem(key, JSON.stringify(record));
+  });
+  const later = await facts('The Lantern Road');
+  assert.deepEqual(later, { 'Chapters read': '2 of 5', 'Time read': '6 h 5 min' });
+  await shot('stats');
+  await cancel();
+
+  // A newer EPUB of the same novel keeps them, and so does a progress file.
+  await add('b.epub', makeEpub({ chapters: 9 }));
+  await page.getByRole('button', { name: 'Update it' }).click();
+  await page.getByText('1 updated').waitFor();
+  assert.deepEqual(await facts('The Lantern Road'), { ...later, 'Chapters read': '2 of 9' });
+  await cancel();
+  await page.click('#open-data');
+  await page.evaluate(() => { navigator.canShare = undefined; });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#export')]);
+  const file = { name: 'p.json', mimeType: 'application/json', buffer: readFileSync(await download.path()) };
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (/^(stats|progress):/.test(k)) localStorage.removeItem(k); });
+  for (let i = 0; i < 2; i++) { await page.setInputFiles('#progress-input', file); await page.waitForTimeout(300); }
+  await page.click('#data [data-close]');
+  assert.deepEqual(await facts('The Lantern Road'), { ...later, 'Chapters read': '2 of 9' }, 'restoring twice does not double anything');
+  assert.deepEqual(errors, []);
+});
+
+test('sorting, filtering and holding never wait for storage or redraw unchanged books', async () => {
+  for (const title of ['One', 'Two', 'Three']) {
+    await add('a.epub', makeEpub({ title, chapters: 3 }));
+    await page.locator('.open', { hasText: title }).waitFor();
+  }
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    window.reads = 0;
+    const real = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (...args) { window.reads++; return real.apply(this, args); };
+    window.kept = [...document.querySelectorAll('.book')];
+    window.pictures = [...document.querySelectorAll('.cover img')];
+  });
+  await pick('sort', 'title');
+  await pick('filter', 'finished');
+  await pick('filter', 'all');
+  await page.waitForFunction(() => document.querySelectorAll('.book').length === 3);
+  assert.deepEqual(await titles(), ['One', 'Three', 'Two']);
+  assert.ok(await page.evaluate(() => window.kept.every(card => card.isConnected)));
+  await facts('Two');
+  await page.waitForFunction(() => /KB$/.test(document.getElementById('ask-body').textContent));
+  await page.getByRole('button', { name: 'Put on hold' }).click();
+  await page.locator('.meta').getByText('On hold').waitFor();
+  assert.equal(await page.evaluate(() => window.reads), 0);
+  assert.equal(await page.evaluate(() => window.kept.filter(card => card.isConnected).length), 2, 'only the held book is redrawn');
+  assert.ok(await page.evaluate(() => window.pictures.every(img => img.isConnected)), 'and its cover is reused');
+  assert.deepEqual(errors, []);
+});
+
+test('the show and sort menus keep up with quick taps', async () => {
+  for (const title of ['One', 'Two']) {
+    await add('a.epub', makeEpub({ title, chapters: 2 }));
+    await page.locator('.open', { hasText: title }).waitFor();
+  }
+  await page.waitForTimeout(200);
+  // Real taps with no pause at all between them.
+  const spots = await page.evaluate(() => {
+    const middle = el => { const b = el.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+    const spot = {};
+    for (const id of ['filter', 'sort']) {
+      const list = document.querySelector(`#${id} .options`);
+      spot[id] = middle(document.querySelector(`#${id}-now`));
+      list.hidden = false;
+      for (const o of list.children) spot[o.value] = middle(o);
+      list.hidden = true;
+    }
+    return spot;
+  });
+  const tap = name => page.touchscreen.tap(...spots[name]);
+  for (const name of ['sort', 'title', 'sort', 'author', 'filter', 'hold', 'filter', 'all', 'sort', 'progress']) await tap(name);
+  assert.equal(await page.textContent('#sort-now'), 'Progress');
+  assert.equal(await page.textContent('#filter-now'), 'All books');
+  await tap('sort');
+  await shot('picker');
+  await tap('filter'); // Straight from one open menu to the other.
+  assert.deepEqual(await page.evaluate(() => ['sort', 'filter'].map(id => document.querySelector(`#${id} .options`).hidden)), [true, false]);
+  await page.touchscreen.tap(100, 600); // A book is here.
+  assert.equal(await page.locator('.options:visible').count(), 0);
+  assert.equal(await page.locator('#reader').isVisible(), false, 'closing the menu does not open the book behind it');
+  await page.touchscreen.tap(100, 400);
+  await page.locator('#reader').waitFor();
+  await page.click('#close-book');
+
+  await page.locator('#sort-now').press('Enter');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.textContent('#sort-now'), 'Author');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('.options:visible').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+/** Presses at a point for a while, as a finger would. */
+const press = async (x, y, ms) => {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  await page.waitForTimeout(ms);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+};
+/** The middle of the gap after a paragraph that's on the screen. */
+const gapAfter = text => page.evaluate(t => {
+  const all = [...document.querySelectorAll('.chapter p')];
+  const i = all.findIndex(p => p.textContent.includes(t));
+  return (all[i].getBoundingClientRect().bottom + all[i + 1].getBoundingClientRect().top) / 2;
+}, text);
+const marked = () => page.evaluate(() => [...document.querySelectorAll('.mark.on')].map(m => m.previousElementSibling.textContent.slice(0, 25)));
+const tops = () => page.evaluate(() => [...document.querySelectorAll('.chapter p')].slice(0, 80).map(p => Math.round(p.getBoundingClientRect().top)));
+
+test('bookmark mode shows a line in every gap, and bookmarks stay in reading mode', async () => {
+  await add('a.epub', makeEpub({ chapters: 6 }));
+  await openFirst();
+  const before = await tops();
+  await page.click('#open-settings');
+  await shot('marks-settings');
+  await page.click('#start-marking');
+  assert.equal(await page.locator('.chapter').first().locator('.mark').count(), 40, 'one line for each gap: a heading and 40 paragraphs');
+  assert.deepEqual(await tops(), before, 'the text does not move');
+  await page.locator('.mark-line').nth(2).click();
+  assert.deepEqual(await marked(), ['Chapter 1, paragraph 2. T']);
+  await shot('marks-mode');
+  const exit = await page.locator('#exit-marking').boundingBox();
+  const gear = await page.locator('#open-settings').boundingBox();
+  assert.ok(exit.y >= gear.y + gear.height && exit.x > 280, 'exit sits at the top right, below settings');
+  // Chapters that load later get lines too, and exit stays in reach.
+  await scrollInto(3);
+  await page.waitForTimeout(300);
+  assert.ok(await page.locator('.chapter').nth(2).locator('.mark').count() >= 40);
+  await page.click('#exit-marking');
+  assert.equal(await page.locator('.mark').count(), 1);
+  await scrollTo(0);
+  for (const theme of ['light', 'sepia', 'dark', 'black']) {
+    await page.evaluate(t => window.applyTheme(t), theme);
+    await shot(`marks-${theme}`);
+  }
+  await page.reload();
+  await page.locator('.mark-remove').waitFor();
+  assert.deepEqual(await marked(), ['Chapter 1, paragraph 2. T']);
+  await page.getByRole('button', { name: 'Remove bookmark' }).click();
+  assert.equal(await page.locator('.mark').count(), 0);
+  await page.reload();
+  await page.locator('.chapter').first().waitFor();
+  assert.equal(await page.locator('.mark').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('holding down between paragraphs adds and removes a bookmark', async () => {
+  await add('a.epub', makeEpub({ chapters: 3 }));
+  await openFirst();
+  const y = await gapAfter('paragraph 3.');
+  await press(200, y, 700);
+  assert.deepEqual(await marked(), ['Chapter 1, paragraph 3. T']);
+  assert.ok(await page.locator('#reader.bars').count(), 'letting go does not hide the bars');
+  await press(200, y + 8, 700);
+  assert.deepEqual(await marked(), [], 'holding again removes it, even slightly off the line');
+  await press(200, y, 150);
+  assert.deepEqual(await marked(), [], 'a short tap does not');
+  await press(200, y - 60, 700);
+  assert.deepEqual(await marked(), [], 'and neither does holding on the text');
+
+  // Scrolling from a gap is still scrolling.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 200, y }] });
+  for (let moved = 10; moved <= 200; moved += 10) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 200, y: y - moved }] });
+    await page.waitForTimeout(30); // Takes longer in all than a hold does.
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  assert.deepEqual(await marked(), []);
+  assert.ok(await page.evaluate(() => document.getElementById('scroller').scrollTop > 100));
+
+  assert.equal(await page.evaluate(() => {
+    getSelection().selectAllChildren(document.querySelector('.chapter p'));
+    return getSelection().toString().slice(0, 22);
+  }), 'Chapter 1, paragraph 1', 'text can still be selected');
+  assert.deepEqual(errors, []);
+});
+
+test('bookmarks and the saved place survive each other, a newer EPUB and a backup', async () => {
+  await add('a.epub', makeEpub({ chapters: 4 }));
+  await openFirst();
+  await press(200, await gapAfter('paragraph 2.'), 700);
+  await scrollTo(2000);
+  const place = await reading();
+  await showBars();
+  await page.click('#open-settings');
+  await page.click('#start-marking');
+  await scrollTo(2300);
+  await scrollTo(2000);
+  await page.reload();
+  await page.locator('.mark-remove').first().waitFor();
+  assert.equal(await reading(), place, 'the lines do not shift the saved place');
+
+  // The newer file has an extra paragraph near the start.
+  await showBars();
+  await page.click('#close-book');
+  await add('b.epub', makeEpub({ chapters: 8, first: '<p>A new translator note.</p>' }));
+  await page.getByRole('button', { name: 'Update it' }).click();
+  await page.getByText('1 updated').waitFor();
+  await openFirst();
+  await page.locator('.mark-remove').first().waitFor();
+  assert.deepEqual(await marked(), ['Chapter 1, paragraph 2. T']);
+
+  await showBars();
+  await page.click('#close-book');
+  await page.click('#open-data');
+  await page.evaluate(() => { navigator.canShare = undefined; });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#export')]);
+  const file = { name: 'p.json', mimeType: 'application/json', buffer: readFileSync(await download.path()) };
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('stats:')) localStorage.removeItem(k); });
+  await page.setInputFiles('#progress-input', file);
+  await page.getByText(/^Restored/).waitFor();
+  await page.click('#data [data-close]');
+  await openFirst();
+  await page.locator('.mark-remove').first().waitFor();
+  assert.deepEqual(await marked(), ['Chapter 1, paragraph 2. T']);
+  assert.deepEqual(errors, []);
+});
+
+test('jumps to bookmarks from the list, and undoes a removal', async () => {
+  await add('a.epub', makeEpub({ chapters: 9 }));
+  await openFirst();
+  await page.click('#open-toc');
+  await page.click('#toc-tabs [value=bookmarks]');
+  await page.getByText('No bookmarks in this book yet').waitFor();
+  await page.click('#toc [data-close]');
+  await press(200, await gapAfter('paragraph 4.'), 700);
+  await page.click('#open-toc');
+  await page.click('#toc-list button >> text=/^Chapter 7/');
+  await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('7 of'));
+  await scrollTo(3000);
+  await press(200, await page.evaluate(() => {
+    const p = [...document.querySelectorAll('.chapter p')].find(e => e.getBoundingClientRect().bottom > 300);
+    return (p.getBoundingClientRect().bottom + p.nextElementSibling.getBoundingClientRect().top) / 2;
+  }), 700);
+  const [second] = await marked();
+  await showBars();
+  await page.click('#open-toc');
+  await page.click('#toc-tabs [value=bookmarks]');
+  await page.waitForTimeout(100);
+  await shot('mark-list');
+  const list = await page.locator('#mark-list button').allTextContents();
+  assert.equal(list.length, 2);
+  assert.match(list[0], /Chapter 1, paragraph 4.*Chapter 1: /);
+  assert.ok(list[1].includes(second));
+  await page.locator('#mark-list button').first().click();
+  await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('1 of'));
+  const spot = await page.evaluate(() => document.querySelector('.mark.on').getBoundingClientRect().top);
+  assert.ok(spot > 64 && spot < 300, `the bookmark is on the screen, at ${spot}`);
+  await page.click('#return-link');
+  await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('7 of'));
+  assert.deepEqual(await marked(), [second]);
+
+  await page.getByRole('button', { name: 'Remove bookmark' }).click();
+  assert.deepEqual(await marked(), []);
+  await shot('mark-undo');
+  await page.getByRole('button', { name: 'Undo' }).click();
+  assert.deepEqual(await marked(), [second]);
+  await page.reload();
+  await page.locator('.mark-remove').first().waitFor();
+  assert.deepEqual(await marked(), [second]);
+  assert.deepEqual(errors, []);
+});
+
+test('a fast scroll stops when a bookmark reaches the middle of the screen', async () => {
+  await add('a.epub', makeEpub({ chapters: 5 }));
+  await openFirst();
+  const cdp = await context.newCDPSession(page);
+  const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: y === undefined ? [] : [{ x: 200, y }] });
+  const swipe = async (by, steps, pause) => {
+    const from = by < 0 ? 700 : 150;
+    await touch('touchStart', from);
+    for (let n = 1; n <= steps; n++) { await touch('touchMove', from + (by * n) / steps); await page.waitForTimeout(pause); }
+    await touch('touchEnd');
+    await page.waitForTimeout(1200);
+  };
+  const flick = by => swipe(by, 8, 8);
+  const drag = by => swipe(by, 60, 16);
+  /** How far each bookmark is below the middle of the screen. */
+  const offsets = () => page.evaluate(() => [...document.querySelectorAll('.mark.on .mark-line')].map(l => {
+    const box = l.getBoundingClientRect();
+    return Math.round(box.top + box.height / 2 - 422);
+  }));
+  const top = () => page.evaluate(() => document.getElementById('scroller').scrollTop);
+  const bookmark = async n => {
+    await scrollTo(await page.evaluate(t => {
+      const p = [...document.querySelectorAll('.chapter p')].find(e => e.textContent.includes(t));
+      return document.getElementById('scroller').scrollTop + p.getBoundingClientRect().top - 300;
+    }, `Chapter 1, paragraph ${n}.`));
+    await press(200, await gapAfter(`Chapter 1, paragraph ${n}.`), 700);
+  };
+  await bookmark(7);
+  await bookmark(9);
+  assert.equal((await marked()).length, 2);
+  await scrollTo(0);
+  await page.evaluate(() => { document.getElementById('scroller').scrollTop += document.querySelector('.mark.on').getBoundingClientRect().top - 422 - 250; });
+  await page.waitForTimeout(400);
+  const start = await top();
+
+  await flick(-500);
+  assert.ok(Math.abs((await offsets())[0]) <= 1, `stops at the first, ${await offsets()}`);
+  await flick(-500);
+  assert.ok(Math.abs((await offsets())[1]) <= 1, `the next swipe goes on to the second, ${await offsets()}`);
+  await flick(-500);
+  assert.ok((await offsets())[1] < -300, `and then past it, ${await offsets()}`);
+  await scrollTo(await top() + (await offsets())[1] + 250);
+  await flick(500);
+  assert.ok(Math.abs((await offsets())[1]) <= 1, `it works upwards too, ${await offsets()}`);
+
+  await scrollTo(start);
+  await drag(-450);
+  assert.ok((await offsets())[0] < -100, `a slow scroll passes by, ${await offsets()}`);
+  await scrollTo(start);
+  await scrollTo(start + 1000);
+  assert.equal(await top(), start + 1000, 'and so does the app moving the page');
+
+  await scrollTo(start);
+  await page.mouse.move(200, 400);
+  for (let n = 0; n < 12; n++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(16); }
+  await page.waitForTimeout(500);
+  assert.ok(Math.abs((await offsets())[0]) <= 1, `a trackpad stops too, ${await offsets()}`);
+  assert.equal(await page.locator('.caught').count(), 0);
+  assert.deepEqual(errors, []);
 });

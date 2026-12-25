@@ -1,29 +1,102 @@
 import { EpubError, readBook } from './epub.js';
+import * as stats from './stats.js';
 import * as store from './store.js';
 import * as cloud from './sync.js';
-import { $, ask, giveFile, toast } from './ui.js';
+import { $, ask, giveFile, setupPicker, toast } from './ui.js';
 
-let coverUrls = [];
 let onOpen;
+
+/* Sorting and filtering */
+
+const statusOf = book => stats.statusOf(book, store.getProgress(book.id));
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }).compare;
+/** Looks everything up once per book, so sorting doesn't have to. */
+function view(book, onDevice) {
+  const progress = store.getProgress(book.id);
+  return {
+    book, progress, onDevice,
+    status: stats.statusOf(book, progress),
+    used: Math.max(book.addedAt, store.getOpened(book.id), progress?.updatedAt || 0),
+    percent: progress?.percent ?? -1, // Not started goes below 0%.
+  };
+}
+const byTitle = (a, b) => byName(a.book.title, b.book.title);
+const ORDER = {
+  recent: (a, b) => b.used - a.used,
+  added: (a, b) => b.book.addedAt - a.book.addedAt,
+  title: byTitle,
+  author: (a, b) => byName(a.book.author, b.book.author) || byTitle(a, b),
+  progress: (a, b) => b.percent - a.percent || byTitle(a, b),
+};
+const NONE = {
+  reading: "You're not in the middle of any books.",
+  new: "You've started every book in your library.",
+  hold: 'No books on hold. To put one on hold, open its three-dots menu.',
+  finished: "You haven't finished any books yet.",
+};
+
+const showChoice = {}; // Filled in by setupLibrary.
+function arrange(key, value) {
+  store.settings[key] = value;
+  store.saveSettings();
+  showChoice[key](value);
+  showLibrary();
+}
 
 export async function showLibrary() {
   let books, onDevice;
   try {
-    [books, onDevice] = [await store.listBooks(), new Set(await store.listFiles())];
+    [books, onDevice] = await Promise.all([store.listBooks(), store.listFiles()]);
   } catch {
     status("Your library couldn't be opened. Close the app completely and open it again.");
     return;
   }
-  const lastUsed = book => Math.max(book.addedAt, store.getOpened(book.id), store.getProgress(book.id)?.updatedAt || 0);
-  books.sort((a, b) => lastUsed(b) - lastUsed(a));
-  coverUrls.forEach(URL.revokeObjectURL);
-  coverUrls = [];
+  const { filter, sort } = store.settings;
+  const shown = books.map(b => view(b, onDevice.has(b.id)))
+    .filter(v => filter === 'all' || v.status === filter).sort(ORDER[sort] || ORDER.recent);
+  dropCards(books);
   $('empty').hidden = books.length > 0;
-  $('books').replaceChildren(...books.map(book => card(book, onDevice.has(book.id))));
+  $('arrange').hidden = !books.length;
+  $('no-matches').hidden = !books.length || shown.length > 0;
+  $('no-matches').firstElementChild.textContent = NONE[filter] || '';
+  $('books').replaceChildren(...shown.map(card));
 }
 
-function card(book, onDevice) {
-  const progress = store.getProgress(book.id);
+/* Cards are kept and moved around. Only a card whose details changed is made again. */
+
+const cards = new Map(); // id -> { item, looks, picture }
+
+function dropCards(books) {
+  const ids = new Set(books.map(b => b.id));
+  for (const [id, { picture }] of cards) {
+    if (ids.has(id)) continue;
+    if (picture) URL.revokeObjectURL(picture.src);
+    cards.delete(id);
+  }
+}
+
+function card(details) {
+  const { book, progress, onDevice, status: state } = details;
+  const place = (state === 'hold' ? 'On hold · ' : '') + (progress?.chapter || book.author || 'Not started');
+  const percent = progress ? `${Math.round(progress.percent * 100)}%` : '';
+  const looks = JSON.stringify([book.title, place, percent, onDevice]);
+  const old = cards.get(book.id);
+  if (old?.looks === looks) return old.item;
+  const picture = old?.picture || coverPicture(book);
+  const item = makeCard(book, { place, percent, onDevice, picture });
+  cards.set(book.id, { item, looks, picture });
+  return item;
+}
+
+function coverPicture(book) {
+  if (!book.cover) return null;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.src = URL.createObjectURL(new Blob([book.cover], { type: 'image/jpeg' }));
+  return img;
+}
+
+function makeCard(book, { place, percent, onDevice, picture }) {
   const el = (tag, className, content) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -31,14 +104,8 @@ function card(book, onDevice) {
     return node;
   };
   const cover = el('span', 'cover');
-  if (book.cover) {
-    const img = el('img');
-    img.alt = '';
-    img.src = URL.createObjectURL(new Blob([book.cover], { type: 'image/jpeg' }));
-    coverUrls.push(img.src);
-    cover.append(img);
-  } else cover.append(el('span', 'plain', book.title));
-  if (progress) cover.append(el('span', 'ribbon', `${Math.round(progress.percent * 100)}%`));
+  cover.append(picture || el('span', 'plain', book.title));
+  if (percent) cover.append(el('span', 'ribbon', percent));
   if (!onDevice) {
     const away = el('span', 'away');
     away.innerHTML = '<svg viewBox="0 0 24 24" role="img" aria-label="Downloads when opened"><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1 0 8.5M12 12v8m0 0l-3-3m3 3l3-3"/></svg>';
@@ -46,7 +113,7 @@ function card(book, onDevice) {
   }
 
   const meta = el('span', 'meta');
-  meta.append(el('b', '', book.title), el('span', '', progress?.chapter || book.author || 'Not started'));
+  meta.append(el('b', '', book.title), el('span', '', place));
   const open = el('button', 'open');
   open.append(cover, meta);
   open.onclick = () => onOpen(book);
@@ -65,24 +132,54 @@ function card(book, onDevice) {
 const sizes = new Map();
 async function sizeOf(book) {
   if (book.size) return book.size;
-  if (!sizes.has(book.id)) sizes.set(book.id, (await store.getFile(book.id))?.byteLength || await cloud.cloudSize(book.id));
+  if (!sizes.has(book.id)) {
+    // Asking the cloud is lighter than reading a whole book from the phone's storage.
+    const known = store.getAccount() && await cloud.cloudSize(book.id).catch(() => 0);
+    const size = known || (await store.getFile(book.id))?.byteLength;
+    if (!size) throw new Error('Size unknown');
+    sizes.set(book.id, size);
+  }
   return sizes.get(book.id);
 }
 const readable = bytes => (bytes < 999_500 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+
+function duration(seconds) {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1) return seconds ? 'Under a minute' : 'None yet';
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60).toLocaleString()} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+function factsAbout(book) {
+  const progress = store.getProgress(book.id);
+  // Counts the chapters before your place, plus this one once you reach its end.
+  const chapters = progress ? Math.min(progress.index, book.chapters - 1) + (progress.ratio >= 0.98 ? 1 : 0) : 0;
+  return [
+    ['Chapters read', `${chapters.toLocaleString()} of ${book.chapters.toLocaleString()}`],
+    ['Time read', duration(stats.secondsRead(book))],
+  ];
+}
 
 let menuFor = null;
 async function menu(book) {
   const describe = size => [book.author, size].filter(Boolean).join('\n');
   menuFor = book.id;
+  const onHold = statusOf(book) === 'hold';
   sizeOf(book).then(readable, () => 'File size unavailable right now').then(size => {
     if (menuFor === book.id) $('ask-body').textContent = describe(size);
   });
   const choice = await ask(book.title, describe('Checking file size…'), [
+    onHold ? { label: 'Take off hold', value: 'resume' } : { label: 'Put on hold', value: 'hold' },
     { label: 'Save a copy of the EPUB', value: 'copy' },
     { label: 'Remove from library', value: 'remove' },
     { label: 'Cancel', value: null },
-  ]);
+  ], factsAbout(book));
   menuFor = null; // The next question reuses the same sheet.
+  if (choice === 'hold' || choice === 'resume') {
+    stats.setHold(book, choice === 'hold');
+    await showLibrary();
+    cloud.sync();
+  }
   if (choice === 'copy') await saveCopy(book);
   if (choice === 'remove') await remove(book);
 }
@@ -150,7 +247,7 @@ async function importOne(file, books) {
   let replaces = null;
   if (existing) {
     const choice = await ask('Update this book?',
-      `“${book.title}” is already in your library with ${existing.spine.length} sections. This file has ${book.spine.length}. Updating keeps your place.`,
+      `“${book.title}” is already in your library with ${existing.chapters} sections. This file has ${book.spine.length}. Updating keeps your place.`,
       [{ label: 'Update it', value: 'update', primary: true }, { label: 'Keep both', value: 'both' }, { label: 'Skip this file', value: null }]);
     if (!choice) return 'skipped';
     if (choice === 'update') replaces = existing.id;
@@ -169,7 +266,7 @@ async function importOne(file, books) {
       percent: (index + earlier.ratio) / book.spine.length });
   }
   if (replaces) books.splice(books.indexOf(existing), 1);
-  books.push(book);
+  books.push({ ...book, chapters: book.spine.length });
   return replaces ? 'updated' : 'added';
 }
 
@@ -202,6 +299,8 @@ async function importFiles(files) {
     counts.duplicate && `${counts.duplicate} already in your library`,
   ].filter(Boolean).join(', ');
   if (done) toast(done);
+  // Otherwise a new book could be hidden by the filter you left on.
+  if (counts.added && store.settings.filter !== 'all') arrange('filter', 'all');
   if (counts.added || counts.updated) navigator.storage?.persist?.().catch(() => {});
   await showLibrary();
   cloud.sync();
@@ -209,7 +308,7 @@ async function importFiles(files) {
 
 async function exportProgress() {
   // Built without waiting on anything first: iOS only allows sharing straight after a tap.
-  const data = { app: 'light-novel-reader', version: 1, savedAt: new Date().toISOString(), progress: store.allProgress() };
+  const data = { app: 'light-novel-reader', version: 1, savedAt: new Date().toISOString(), progress: store.allProgress(), stats: stats.exportStats() };
   if (!data.progress.length) { $('data-status').textContent = "There's no reading progress to save yet."; return; }
   const now = new Date();
   const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
@@ -219,16 +318,18 @@ async function exportProgress() {
 }
 
 async function restoreProgress(file) {
-  let entries;
+  let entries, times;
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== 'light-novel-reader') throw new Error('Not a progress file');
     entries = data.progress.filter(store.validProgress);
+    times = Array.isArray(data.stats) ? data.stats : []; // Older files don't have them.
   } catch {
     $('data-status').textContent = "That isn't a progress file from this app.";
     return;
   }
   const books = await store.listBooks();
+  stats.restoreStats(times);
   let restored = 0, newer = 0;
   for (const entry of entries) {
     const book = books.find(b => b.id === entry.id) || books.find(b => store.sameWork(b, entry));
@@ -322,6 +423,11 @@ export function setupLibrary(open) {
   const pick = input => { input.value = ''; input.click(); };
   $('add-books').onclick = $('add-first').onclick = () => pick($('epub-input'));
   $('epub-input').onchange = e => e.target.files.length && importFiles([...e.target.files]);
+  for (const key of ['filter', 'sort']) {
+    showChoice[key] = setupPicker(key, value => arrange(key, value));
+    showChoice[key](store.settings[key]);
+  }
+  $('show-all').onclick = () => arrange('filter', 'all');
   $('open-data').onclick = () => { $('data-status').textContent = ''; $('data').showModal(); showUsage(); };
   $('sign-in').onclick = $('sign-in-notice').onclick = openLogin;
   $('login-form').onsubmit = submitLogin;

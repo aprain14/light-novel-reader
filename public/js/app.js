@@ -1,5 +1,6 @@
 import { setupLibrary, showAccount, showLibrary, status } from './library.js';
 import { closeReader, offerPlace, openBookId, openReader, setupReader } from './reader.js';
+import { refreshMarks } from './marks.js';
 import * as store from './store.js';
 import * as cloud from './sync.js';
 import { toast } from './ui.js';
@@ -9,7 +10,7 @@ async function open(book) {
   if (opening) return;
   opening = true;
   try {
-    if (!(await store.listFiles()).includes(book.id)) status(`Downloading “${book.title}”…`);
+    if (!(await store.listFiles()).has(book.id)) status(`Downloading “${book.title}”…`);
     await openReader(book);
     // Gives the iPhone's swipe-back gesture somewhere to go.
     history.pushState({ reading: book.id }, '');
@@ -43,6 +44,7 @@ cloud.connect({
   onState: showAccount,
   onLibrary: () => { if (!openBookId()) showLibrary(); },
   onPlace: offerPlace,
+  onMarks: refreshMarks,
   openBook: openBookId,
 });
 showAccount();

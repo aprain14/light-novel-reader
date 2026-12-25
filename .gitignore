@@ -4,3 +4,7 @@ dist/
 *.epub
 .DS_Store
 .dev.vars
+.env*
+.dev.vars.*
+*.log
+*.zip

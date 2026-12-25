@@ -65,7 +65,7 @@ const api = (path, options = {}) => fetch(`${SITE}/api/${path}`, { ...options, h
 
 test('the private library is closed to anyone without a valid session', async () => {
   const id = 'a'.repeat(32);
-  for (const [method, path] of [['GET', 'library'], ['POST', 'progress'], ['GET', `books/${id}/file`], ['PUT', `books/${id}/file`], ['PUT', `books/${id}`], ['DELETE', `books/${id}?at=1`]]) {
+  for (const [method, path] of [['GET', 'library'], ['POST', 'progress'], ['POST', 'stats'], ['GET', `books/${id}/file`], ['PUT', `books/${id}/file`], ['PUT', `books/${id}`], ['DELETE', `books/${id}?at=1`]]) {
     assert.equal((await api(path, { method, body: method === 'GET' ? undefined : 'x' })).status, 401, `${method} ${path}`);
   }
   const page = await phone(MINE);
@@ -253,6 +253,82 @@ test("a book's menu shows its file size, on the phone or in the cloud", async ()
   await synced(two);
   assert.equal(await two.locator('.book', { hasText: 'Weighed' }).locator('.away').count(), 1);
   await size(two);
+});
+
+test('reading time from two phones adds up, and on hold follows you', async () => {
+  const [one, two] = [await phone(MINE), await phone(MINE)];
+  await add(one, makeEpub({ title: 'Timed', chapters: 4 }));
+  await book(one, 'Timed').waitFor();
+  await syncNow(one);
+  await syncNow(two);
+  const readFor = async (page, minutes) => {
+    await book(page, 'Timed').click();
+    await page.locator('#reader .chapter').first().waitFor();
+    await page.waitForTimeout(200);
+    for (let i = 0; i < minutes; i++) {
+      await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 60000; document.getElementById('content').click(); });
+    }
+    if (!await page.locator('#reader.bars').count()) await page.evaluate(() => document.getElementById('content').click());
+    await page.click('#close-book');
+    await page.locator('#library').waitFor();
+    await syncNow(page);
+  };
+  const time = async page => {
+    await page.getByRole('button', { name: 'Options for Timed' }).click();
+    const text = await page.locator('#ask-facts div', { hasText: 'Time read' }).locator('dd').textContent();
+    await page.locator('#ask-actions').getByText('Cancel').click();
+    return text;
+  };
+  await readFor(one, 4);
+  await readFor(two, 3);
+  await syncNow(one);
+  assert.equal(await time(one), '7 min');
+  assert.equal(await time(two), '7 min');
+  await syncNow(one);
+  await syncNow(two);
+  assert.equal(await time(two), '7 min', 'syncing again adds nothing');
+
+  await one.getByRole('button', { name: 'Options for Timed' }).click();
+  await one.getByRole('button', { name: 'Put on hold' }).click();
+  await one.locator('.meta').getByText('On hold').waitFor();
+  await syncNow(one);
+  await syncNow(two);
+  await two.locator('.meta', { hasText: 'Timed' }).getByText('On hold').waitFor();
+
+  // Signing out and in again must not replace what this phone sent before.
+  await one.click('#open-data');
+  await one.click('#sign-out');
+  await one.locator('#ask-actions').getByRole('button', { name: 'Sign out', exact: true }).click();
+  await one.locator('#account-notice').waitFor();
+  await signIn(one, MINE);
+  await readFor(one, 2);
+  assert.equal(await time(one), '9 min');
+
+  const friend = await phone(FRIEND);
+  const { stats } = await (await api('library', { headers: { Cookie: await cookieOf(friend) } })).json();
+  assert.ok(!stats.some(r => r.id.startsWith('timed')), 'and a friend never sees them');
+});
+
+test('bookmarks appear on the other phone, and removing one there removes it everywhere', async () => {
+  const [one, two] = [await phone(MINE), await phone(MINE)];
+  await add(one, makeEpub({ title: 'Marked', chapters: 3 }));
+  await book(one, 'Marked').click();
+  await at(one, 1);
+  await one.click('#open-settings');
+  await one.click('#start-marking');
+  for (const n of [1, 3]) await one.locator('.mark-line').nth(n).click();
+  await one.click('#exit-marking');
+  await syncNow(one);
+  await syncNow(two);
+  await book(two, 'Marked').click();
+  await two.locator('.mark-remove').nth(1).waitFor();
+  await two.getByRole('button', { name: 'Remove bookmark' }).first().click();
+  assert.equal(await two.locator('.mark.on').count(), 1);
+  await syncNow(two);
+  await syncNow(one); // The book is still open there.
+  assert.equal(await one.locator('.mark.on').count(), 1);
+  await syncNow(two);
+  assert.equal(await two.locator('.mark.on').count(), 1);
 });
 
 test('guessing passwords gets blocked', async () => {

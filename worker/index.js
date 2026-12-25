@@ -9,6 +9,8 @@ function prepare(env) {
     `CREATE TABLE IF NOT EXISTS books (user TEXT, id TEXT, title TEXT NOT NULL, author TEXT NOT NULL,
       added_at INTEGER NOT NULL, deleted_at INTEGER, PRIMARY KEY (user, id))`,
     `CREATE TABLE IF NOT EXISTS progress (user TEXT, id TEXT, updated_at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (user, id))`,
+    `CREATE TABLE IF NOT EXISTS stats (user TEXT, id TEXT, device TEXT, updated_at INTEGER NOT NULL, data TEXT NOT NULL,
+      PRIMARY KEY (user, id, device))`,
     'CREATE TABLE IF NOT EXISTS attempts (visitor TEXT PRIMARY KEY, count INTEGER NOT NULL, since INTEGER NOT NULL)',
   ].map(sql => env.DB.prepare(sql))).catch(err => { ready = null; throw err; });
   return ready;
@@ -31,11 +33,16 @@ const FILES = { file: 'book.epub', details: 'details.json' };
 const keyFor = (user, id, part) => `users/${user}/${id}/${FILES[part]}`;
 
 async function library(user, env) {
-  const [books, progress] = await env.DB.batch([
+  const [books, progress, stats] = await env.DB.batch([
     env.DB.prepare('SELECT id, title, author, added_at AS addedAt, deleted_at AS deletedAt FROM books WHERE user = ?').bind(user),
     env.DB.prepare('SELECT data FROM progress WHERE user = ?').bind(user),
+    env.DB.prepare('SELECT device, data FROM stats WHERE user = ?').bind(user),
   ]);
-  return reply({ user, books: books.results, progress: progress.results.map(row => JSON.parse(row.data)) });
+  return reply({
+    user, books: books.results,
+    progress: progress.results.map(row => JSON.parse(row.data)),
+    stats: stats.results.map(row => ({ ...JSON.parse(row.data), device: row.device })),
+  });
 }
 
 async function saveProgress(request, user, env) {
@@ -48,6 +55,19 @@ async function saveProgress(request, user, env) {
     SELECT ?1, value ->> 'id', value ->> 'updatedAt', json(value) FROM json_each(?2) WHERE true
     ON CONFLICT (user, id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data
     WHERE excluded.updated_at > progress.updated_at`).bind(user, JSON.stringify(entries)).run();
+  return reply({ ok: true });
+}
+
+/** Each device sends its own reading time, and never touches another device's. */
+async function saveStats(request, user, env) {
+  const { device, entries } = (await readJson(request, 1_500_000)) || {};
+  const ok = /^[\w-]{8,64}$/.test(device) && Array.isArray(entries) && entries.length <= 50 && entries.every(e =>
+    e && typeof e.id === 'string' && e.id.length <= 300 && Number.isInteger(e.updatedAt) && JSON.stringify(e).length < 100_000);
+  if (!ok) return fail(400, 'Bad statistics');
+  await env.DB.prepare(`INSERT INTO stats (user, id, device, updated_at, data)
+    SELECT ?1, value ->> 'id', ?2, value ->> 'updatedAt', json(value) FROM json_each(?3) WHERE true
+    ON CONFLICT (user, id, device) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data
+    WHERE excluded.updated_at > stats.updated_at`).bind(user, device, JSON.stringify(entries)).run();
   return reply({ ok: true });
 }
 
@@ -113,6 +133,8 @@ async function route(request, env) {
   if (!user) return fail(401, 'Sign in');
   if (pathname === '/api/library' && method === 'GET') return library(user, env);
   if (pathname === '/api/progress' && method === 'POST') return saveProgress(request, user, env);
+
+  if (pathname === '/api/stats' && method === 'POST') return saveStats(request, user, env);
 
   const [, sized] = pathname.match(/^\/api\/books\/([0-9a-f]{32})\/size$/) || [];
   if (sized && method === 'GET') {
