@@ -3,7 +3,7 @@ export const $ = id => document.getElementById(id);
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', event => {
     const box = dialog.getBoundingClientRect();
-    const outside = event.target === dialog && (event.clientY < box.top || event.clientX < box.left || event.clientX > box.right);
+    const outside = event.target === dialog && (event.clientY < box.top || event.clientY > box.bottom || event.clientX < box.left || event.clientX > box.right);
     if (outside || event.target.closest('[data-close]')) dialog.close();
   });
 }

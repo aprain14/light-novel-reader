@@ -13,6 +13,7 @@ const engine = playwright[process.env.BROWSER || 'chromium'];
 const PORT = 8799;
 const URL_ = `http://localhost:${PORT}/`;
 let server, browser, context, page, errors;
+let asked = []; // Files the server was asked for.
 
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json' };
 const dist = new URL('../dist/', import.meta.url);
@@ -25,6 +26,7 @@ before(async () => {
   server = createServer((req, res) => {
     const path = new URL(req.url, URL_).pathname;
     const name = path === '/' ? 'index.html' : path.slice(1);
+    asked.push(name);
     try {
       const body = readFileSync(new URL(name, dist));
       res.writeHead(200, { ...headers, 'Content-Type': TYPES[name.split('.').pop()] || 'application/octet-stream' }).end(body);
@@ -110,11 +112,15 @@ test('finds chapters in a very long book', async () => {
   await page.fill('#toc-filter', 'chapter 1999');
   await shot('5-toc');
   const start = Date.now();
+  await shot('toc-search');
   await page.click('#toc-list li:not([hidden]) button');
   await page.waitForFunction(() => document.querySelector('#where').textContent.startsWith('1999 of'));
   assert.ok(Date.now() - start < 1500);
   await page.click('#open-toc');
   assert.match(await page.textContent('#toc-list [aria-current]'), /Chapter 1999/);
+  const now = await page.locator('#toc-list [aria-current]').boundingBox();
+  assert.ok(now.y > 200 && now.y < 800, `the current chapter is in view, at ${now.y}`);
+  await shot('toc-long');
   assert.deepEqual(errors, []);
 });
 
@@ -865,4 +871,139 @@ test('a fast scroll stops when a bookmark reaches the middle of the screen', asy
   assert.ok(Math.abs((await offsets())[0]) <= 1, `a trackpad stops too, ${await offsets()}`);
   assert.equal(await page.locator('.caught').count(), 0);
   assert.deepEqual(errors, []);
+});
+
+test("what's new shows once after an update, and never to someone new", async () => {
+  const news = page.locator('#news');
+  await page.waitForFunction(() => localStorage.getItem('news'));
+  assert.equal(await news.isVisible(), false, 'not on a first visit');
+  await page.reload();
+  await page.waitForTimeout(400);
+  assert.equal(await news.isVisible(), false);
+
+  // Someone updating from before the pop-up existed, in the middle of a book.
+  await add('a.epub', makeEpub({ chapters: 3 }));
+  await openFirst();
+  const seen = await page.evaluate(() => { const id = localStorage.getItem('news'); localStorage.removeItem('news'); return id; });
+  await page.reload();
+  await news.waitFor();
+  assert.ok(await news.locator('li').count() > 0);
+  const box = await news.boundingBox();
+  assert.ok(box.x >= 0 && box.y > 60 && box.x + box.width <= 390 && box.y + box.height < 784, 'fits on the screen');
+  for (const theme of ['light', 'sepia', 'dark', 'black']) {
+    await page.evaluate(t => window.applyTheme(t), theme);
+    await shot(`news-${theme}`);
+  }
+  await page.reload();
+  await news.waitFor(); // It was never closed.
+  await news.getByRole('button', { name: 'Close' }).click();
+  assert.equal(await news.isVisible(), false);
+  await page.waitForFunction(id => localStorage.getItem('news') === id, seen);
+  assert.match(await where(), /^1 of 3/, 'the book is still open behind it');
+  await page.reload();
+  await page.locator('#where:not(:empty)').waitFor();
+  await page.waitForTimeout(400);
+  assert.equal(await news.isVisible(), false, 'closed for good');
+  assert.deepEqual(errors, []);
+});
+
+test('the library is on the screen when iOS takes its picture for swiping back', async () => {
+  await add('a.epub', makeEpub({ chapters: 3 }));
+  await page.locator('.open').waitFor();
+  await context.addInitScript(() => {
+    const push = history.pushState;
+    window.pushes = [];
+    history.pushState = function (...args) {
+      window.pushes.push(!document.getElementById('library').hidden && document.querySelectorAll('.open').length === 1);
+      return push.apply(this, args);
+    };
+  });
+  await page.reload();
+  await openFirst();
+  assert.deepEqual(await page.evaluate(() => window.pushes), [true]);
+  await page.goBack();
+  await page.locator('.open').waitFor();
+  assert.equal(await page.locator('#reader').isVisible(), false);
+  await page.goForward();
+  await page.locator('.chapter').first().waitFor();
+  await page.goBack();
+  await page.locator('.open').waitFor();
+
+  // Reopening the app in the middle of a book.
+  await openFirst();
+  await page.reload();
+  await page.locator('.chapter').first().waitFor();
+  assert.deepEqual(await page.evaluate(() => window.pushes), [true]);
+  await page.goBack();
+  await page.locator('.open').waitFor();
+
+  // A book that fails while it's opening leaves you in the library.
+  await page.evaluate(() => {
+    const content = document.getElementById('content');
+    content.replaceChildren = () => { delete content.replaceChildren; throw new Error('broken'); };
+  });
+  await page.locator('.open').first().click();
+  await page.getByText("That book couldn't be opened").waitFor();
+  await page.locator('.open').waitFor();
+  assert.equal(await page.locator('#reader').isVisible(), false);
+  assert.equal(await page.evaluate(() => history.state), null);
+  await openFirst(); // And it can be tried again.
+});
+
+test('a library saved by the older app opens, with nothing lost', async () => {
+  await add('a.epub', makeEpub({ title: 'Kept', chapters: 3 }));
+  await page.locator('.open').waitFor();
+  // Puts the database back to how the older version left it.
+  await page.route('**/*.js', route => route.abort());
+  await page.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); });
+  await page.reload();
+  await page.evaluate(async () => {
+    const done = req => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = req.onblocked = reject; });
+    const now = await done(indexedDB.open('light-novel-reader'));
+    const read = name => done(now.transaction(name).objectStore(name).getAll());
+    const [[book], [file]] = [await read('books'), await read('files')];
+    now.close();
+    await done(indexedDB.deleteDatabase('light-novel-reader'));
+    const open = indexedDB.open('light-novel-reader', 1);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore('books', { keyPath: 'id' }).put(book);
+      open.result.createObjectStore('files').put(file, book.id);
+    };
+    (await done(open)).close();
+  });
+  await page.unroute('**/*.js');
+  errors = [];
+  await page.reload();
+  await page.locator('.open', { hasText: 'Kept' }).waitFor();
+  await openFirst();
+  assert.match(await where(), /^1 of 3/);
+  assert.deepEqual(errors, []);
+});
+
+test('an update downloads only the files that changed', async () => {
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  const css = new URL('style.css', dist);
+  const sw = new URL('sw.js', dist);
+  const [oldCss, oldSw] = [css, sw].map(f => readFileSync(f, 'utf8'));
+  asked = [];
+  try {
+    writeFileSync(css, `${oldCss}\nbody{--updated:1}`);
+    writeFileSync(sw, oldSw.replace(/VERSION = '\w+'/, "VERSION = 'newer'").replace(/("\/style.css":")\w+/, '$1changed'));
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+    await page.getByText('A new version is ready.').waitFor();
+    assert.deepEqual(asked.filter(f => f !== 'sw.js' && !f.startsWith('api/')), ['style.css']);
+    await Promise.all([page.waitForEvent('load'), page.getByRole('button', { name: 'Update', exact: true }).click()]);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--updated')), '1');
+    await page.waitForFunction(async () => (await caches.keys()).join() === 'newer');
+    // Every file made it across, so it still works offline.
+    await context.setOffline(true);
+    await page.reload();
+    await page.locator('#empty').waitFor();
+    assert.equal(await page.evaluate(async () => (await (await caches.open('newer')).keys()).length),
+      Object.keys(JSON.parse(oldSw.match(/FILES = (\{.*?\})/)[1])).length + 1);
+  } finally {
+    writeFileSync(css, oldCss);
+    writeFileSync(sw, oldSw);
+  }
 });

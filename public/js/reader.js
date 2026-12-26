@@ -298,24 +298,51 @@ function currentTocEntry() {
   return found;
 }
 
+/* A webnovel can have thousands of chapters, so the list is built once per book, in groups. The browser
+   skips the groups that are off the screen, using a guess at their height until you scroll there. */
+const GROUP = 100;
+let tocFor = null;   // The book the list was built for.
+let tocItems = [];   // [{ item, button, label }]
+
+function buildToc() {
+  if (tocFor === current.book) return;
+  tocFor = current.book;
+  tocItems = tocFor.toc.map((entry, i) => {
+    const button = document.createElement('button');
+    button.textContent = entry.label;
+    if (entry.depth) button.style.setProperty('--d', Math.min(entry.depth, 3));
+    button.value = i;
+    const item = document.createElement('li');
+    item.append(button);
+    return { item, button, label: entry.label.toLowerCase() };
+  });
+  const groups = [];
+  for (let i = 0; i < tocItems.length; i += GROUP) {
+    const group = document.createElement('ol');
+    group.start = i + 1;
+    group.append(...tocItems.slice(i, i + GROUP).map(({ item }) => item));
+    groups.push(group);
+  }
+  $('toc-groups').replaceChildren(...groups);
+}
+
+function pickChapter(event) {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const entry = current.book.toc[button.value];
+  $('toc').close();
+  clearReturn();
+  showChapter(entry.index, { frag: entry.frag });
+}
+
 function openToc() {
   if (current.index === null) return;
   const now = currentTocEntry();
+  buildToc();
   $('toc-filter').value = '';
-  $('toc-list').replaceChildren(...current.book.toc.map((entry, i) => {
-    const button = document.createElement('button');
-    button.textContent = entry.label;
-    button.style.setProperty('--d', Math.min(entry.depth, 3));
-    if (i === now) button.setAttribute('aria-current', 'true');
-    button.onclick = () => {
-      $('toc').close();
-      clearReturn();
-      showChapter(entry.index, { frag: entry.frag });
-    };
-    const item = document.createElement('li');
-    item.append(button);
-    return item;
-  }));
+  filterToc();
+  $('toc-list').querySelector('[aria-current]')?.removeAttribute('aria-current');
+  tocItems[now]?.button.setAttribute('aria-current', 'true');
   fillMarkList();
   showTab('chapters');
   $('toc').showModal();
@@ -327,18 +354,19 @@ function openToc() {
 
 function filterToc() {
   const query = $('toc-filter').value.trim().toLowerCase();
-  $('toc-list').querySelector('.none')?.remove();
   let shown = 0;
-  for (const item of $('toc-list').children) {
-    item.hidden = !item.textContent.toLowerCase().includes(query);
-    if (!item.hidden) shown++;
+  for (const group of $('toc-groups').children) {
+    let here = 0;
+    for (const item of group.children) {
+      const { label } = tocItems[item.firstElementChild.value];
+      item.hidden = !label.includes(query);
+      if (!item.hidden) here++;
+    }
+    group.hidden = !here;
+    group.style.containIntrinsicHeight = `${here * 44}px`;
+    shown += here;
   }
-  if (!shown) {
-    const none = document.createElement('li');
-    none.className = 'none';
-    none.textContent = 'No chapters match that.';
-    $('toc-list').append(none);
-  }
+  $('toc-none').hidden = shown > 0;
 }
 
 /* Appearance */
@@ -429,13 +457,16 @@ export function offerPlace(theirs) {
   });
 }
 
-export async function openReader({ id }) {
+/** `beforeLeaving` runs once the book is ready, while the library is still showing. */
+export async function openReader({ id }, beforeLeaving) {
   const [book, saved] = await Promise.all([store.getBook(id), store.getFile(id)]);
   if (!book) throw new Error('This book is no longer in the library');
   const file = saved || await download(id);
+  const zip = openZip(file);
+  await beforeLeaving?.();
   store.noteOpened(book.id);
   const progress = store.getProgress(book.id);
-  current = { book, zip: openZip(file), css: new Map(), sections: [], index: null };
+  current = { book, zip, css: new Map(), sections: [], index: null };
   openMarks(book, () => current?.sections || []);
   clearReturn();
   store.setOpenBook(book.id);
@@ -472,6 +503,7 @@ export function setupReader() {
   $('prev').onclick = $('prev-big').onclick = () => step(-1);
   $('next').onclick = $('next-big').onclick = () => step(1);
   $('open-toc').onclick = openToc;
+  $('toc-groups').onclick = pickChapter;
   $('toc-filter').oninput = filterToc;
   $('toc-tabs').onclick = event => event.target.value && showTab(event.target.value);
   $('open-look').onclick = () => $('look').showModal();

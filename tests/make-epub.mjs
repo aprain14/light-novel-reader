@@ -1,5 +1,5 @@
 // Builds small EPUB files for the tests.
-import { strToU8, zipSync } from '../public/js/vendor/fflate.js';
+import { strToU8, zipSync } from './fflate.js';
 
 const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
 

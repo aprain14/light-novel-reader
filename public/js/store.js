@@ -4,10 +4,19 @@
 let dbPromise;
 function db() {
   dbPromise ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('light-novel-reader', 1);
-    req.onupgradeneeded = () => {
-      req.result.createObjectStore('books', { keyPath: 'id' });
-      req.result.createObjectStore('files');
+    const req = indexedDB.open('light-novel-reader', 2);
+    req.onupgradeneeded = ({ oldVersion }) => {
+      if (oldVersion < 1) {
+        req.result.createObjectStore('books', { keyPath: 'id' });
+        req.result.createObjectStore('files');
+      }
+      // Fills the light copies from the books already here, one at a time.
+      const light = req.result.createObjectStore('shelf', { keyPath: 'id' });
+      req.transaction.objectStore('books').openCursor().onsuccess = ({ target: { result: cursor } }) => {
+        if (!cursor) return;
+        light.put(lightCopy(cursor.value));
+        cursor.continue();
+      };
     };
     req.onsuccess = () => {
       const conn = req.result;
@@ -39,9 +48,9 @@ async function run(stores, mode, work) {
   });
 }
 
-/* A light copy of the library stays in memory: everything the library screen needs, without the
-   chapter lists. Those can hold thousands of entries per book, and reading them all again for
-   every tap made sorting, filtering and holding slow. */
+/* The library screen works from light copies, without the chapter lists. Those can hold thousands of
+   entries per book, which made starting the app slow. The copies are saved in "shelf" and kept in
+   memory, so sorting, filtering and holding never wait for storage. */
 let shelf = null; // Promise of a Map: id -> light copy
 let files = null; // Promise of a Set: ids of the books whose EPUB is on this device
 
@@ -55,7 +64,7 @@ if (tabs) tabs.onmessage = forget;
 /** Saves to the database, then makes the same change to the copies in memory. */
 async function change(work, update) {
   try {
-    await run(['books', 'files'], 'readwrite', work);
+    await run(['books', 'files', 'shelf'], 'readwrite', work);
     if (shelf || files) update(await shelf ?? new Map(), await files ?? new Set());
   } catch (err) {
     forget();
@@ -67,8 +76,8 @@ async function change(work, update) {
 
 /** Every book, as light copies. Use getBook for the chapters. */
 export async function listBooks() {
-  shelf ??= run(['books'], 'readonly', tx => tx.objectStore('books').getAll())
-    .then(books => new Map(books.map(b => [b.id, lightCopy(b)])));
+  shelf ??= run(['shelf'], 'readonly', tx => tx.objectStore('shelf').getAll())
+    .then(books => new Map(books.map(b => [b.id, b])));
   try { return [...(await shelf).values()]; } catch (err) { forget(); throw err; }
 }
 export const getBook = id => run(['books'], 'readonly', tx => tx.objectStore('books').get(id));
@@ -86,10 +95,12 @@ export const dropFile = id => change(tx => { tx.objectStore('files').delete(id);
 export const saveBook = (book, buffer, replacesId) => change(tx => {
   if (replacesId) {
     tx.objectStore('books').delete(replacesId);
+    tx.objectStore('shelf').delete(replacesId);
     tx.objectStore('files').delete(replacesId);
   }
   if (buffer) tx.objectStore('files').put(buffer, book.id);
   tx.objectStore('books').put(book);
+  tx.objectStore('shelf').put(lightCopy(book));
 }, (books, has) => {
   books.delete(replacesId);
   has.delete(replacesId);
@@ -99,6 +110,7 @@ export const saveBook = (book, buffer, replacesId) => change(tx => {
 
 export const deleteBook = id => change(tx => {
   tx.objectStore('books').delete(id);
+  tx.objectStore('shelf').delete(id);
   tx.objectStore('files').delete(id);
 }, (books, has) => { books.delete(id); has.delete(id); });
 
@@ -133,7 +145,7 @@ export const setAccount = name => write('account', name);
 
 /** Clears one person's library from this device. Text and theme settings stay. */
 export async function wipe() {
-  await change(tx => { tx.objectStore('books').clear(); tx.objectStore('files').clear(); }, (books, has) => { books.clear(); has.clear(); });
+  await change(tx => { for (const name of ['books', 'files', 'shelf']) tx.objectStore(name).clear(); }, (books, has) => { books.clear(); has.clear(); });
   ['progress:', 'seen:', 'removed:', 'opened:', 'stats:', 'stats-elsewhere:'].forEach(removeKeys);
   // A new name, so this device's next statistics don't replace the ones already in the cloud.
   localStorage.removeItem('device');

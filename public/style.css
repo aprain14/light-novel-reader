@@ -13,12 +13,13 @@
 [data-theme=dark]{--bg:#111725;--page:#161d2d;--ink:#d3dae8;--soft:#94a1ba;--line:#2a3550;--fill:#212b41;--link:#8fb5f7;--danger:#ff6b5e;color-scheme:dark}
 [data-theme=black]{--bg:#000;--page:#000;--ink:#bcc3d0;--soft:#8791a5;--line:#222a3a;--fill:#171d2a;--link:#8fb5f7;--danger:#ff6b5e;color-scheme:dark}
 
-*{box-sizing:border-box}
+/* Without "manipulation", an iPhone waits after a tap, and drops the next one, in case it's a double tap to zoom. */
+*{box-sizing:border-box;touch-action:manipulation}
 [hidden]{display:none!important}
 html,body{position:relative;height:100%;margin:0;overflow:hidden;background:var(--page);color:var(--ink);font:16px/1.45 var(--ui);-webkit-text-size-adjust:100%;text-size-adjust:100%}
 h1,h2,p{margin:0}
 button,input{font:inherit;color:inherit}
-button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:pointer}
+button{-webkit-tap-highlight-color:transparent;cursor:pointer}
 :focus-visible{outline:2px solid var(--link);outline-offset:2px}
 .quiet{color:var(--soft);font-size:14px}
 
@@ -133,6 +134,12 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:
 .sheet{position:fixed;inset:auto 0 0;width:100%;max-width:560px;max-height:85%;margin:0 auto;border:0;border-radius:18px 18px 0 0;background:var(--bg);color:var(--ink);padding:16px calc(var(--r) + 20px) calc(var(--b) + 20px) calc(var(--l) + 20px);overflow-y:auto}
 .sheet::backdrop{background:#0007}
 .sheet.tall[open]{height:85%;display:flex;flex-direction:column;padding-bottom:0}
+#news{inset:0;width:calc(100% - 40px);max-width:400px;height:fit-content;max-height:75%;margin:auto;border:1px solid var(--line);border-radius:18px;padding:12px 20px 20px;outline:none}
+#news .icon-btn{margin-right:-12px}
+#news h3{margin:0 0 8px}
+#news ul{margin:0;padding-left:20px}
+#news li+li{margin-top:8px}
+#news ul+h3{margin-top:18px}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
 .sheet h2{font:600 21px/1.2 var(--serif)}
 .sheet p{margin-bottom:14px}
@@ -166,6 +173,7 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;cursor:
 #toc-filter{flex:none;width:100%;height:44px;border:1px solid var(--line);border-radius:10px;background:var(--page);padding:0 14px;font-size:16px;margin-bottom:8px;-webkit-appearance:none;appearance:none}
 #toc-tabs{flex:1;margin-right:12px}
 .jump-list{flex:1;overflow-y:auto;list-style:none;margin:0 -8px;padding:0 0 calc(var(--b) + 16px)}
+.jump-list ol{list-style:none;margin:0;padding:0;content-visibility:auto}
 .jump-list button{display:block;width:100%;min-height:44px;text-align:left;border:0;background:none;border-radius:8px;padding:9px 8px 9px calc(8px + var(--d,0)*16px);overflow-wrap:anywhere}
 .jump-list [aria-current]{background:var(--fill);color:var(--link);font-weight:600}
 .jump-list small{display:block;font-size:14px;color:var(--soft)}

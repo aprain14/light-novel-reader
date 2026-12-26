@@ -67,9 +67,11 @@ async function pass() {
   if (store.getAccount() && store.getAccount() !== cloud.user) throw new ApiError(401);
   store.setAccount(cloud.user);
 
-  await syncProgress(cloud.progress.filter(store.validProgress));
-
-  await syncStats((cloud.stats || []).filter(stats.validStats));
+  // Independent of each other, so they share one round trip.
+  await Promise.all([
+    syncProgress(cloud.progress.filter(store.validProgress)),
+    syncStats((cloud.stats || []).filter(stats.validStats)),
+  ]);
 
   const local = new Map((await store.listBooks()).map(b => [b.id, b]));
   const removed = new Set(store.removals().map(r => r.id));
@@ -86,7 +88,7 @@ async function pass() {
 
   // Added on another device. Only the details come down now, and the book itself when it's opened.
   const missing = [...inCloud.values()].filter(b => !local.has(b.id) && !removed.has(b.id));
-  await Promise.all(Array.from({ length: 4 }, async () => {
+  await Promise.all(Array.from({ length: 12 }, async () => {
     for (let book; (book = missing.pop());) {
       const details = await (await call(`books/${book.id}/details`)).json();
       if (store.removals().some(r => r.id === book.id)) continue;
@@ -123,9 +125,11 @@ async function pass() {
 async function upload(book) {
   const [full, buffer] = await Promise.all([store.getBook(book.id), store.getFile(book.id)]);
   if (!full || !buffer) return false; // Removed while waiting its turn.
-  await call(`books/${book.id}/file`, { method: 'PUT', body: buffer });
   const { id, addedAt, cover, ...details } = full;
-  await sendJson(`books/${id}/details`, { ...details, cover: packCover(cover) }, 'PUT');
+  await Promise.all([
+    call(`books/${id}/file`, { method: 'PUT', body: buffer }),
+    sendJson(`books/${id}/details`, { ...details, cover: packCover(cover) }, 'PUT'),
+  ]);
   await sendJson(`books/${id}`, { title: book.title.slice(0, 1000), author: book.author.slice(0, 1000), addedAt }, 'PUT');
   return true;
 }
@@ -196,7 +200,8 @@ export async function download(id) {
   const buffer = await (await call(`books/${id}/file`)).arrayBuffer();
   // A book's id comes from its contents, so this catches a broken download.
   if (await store.idFor(buffer) !== id) throw new Error('Incomplete download');
-  await store.saveFile(id, buffer).catch(() => {}); // Still readable now, even with no space to keep it.
+  // Saved while the book opens. It's still readable now, even with no space to keep it.
+  store.saveFile(id, buffer).catch(() => {});
   return buffer;
 }
 

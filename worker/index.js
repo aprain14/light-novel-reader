@@ -3,7 +3,18 @@
 import { endCookie, people, sessionCookie, signIn, whoIs } from './auth.js';
 
 let ready;
-/** Creates the tables on first use, so there's no separate setup step. */
+/** Runs a database query. The tables are created the first time one is missing, so there's no separate
+    setup step, and no extra trip to the database once they exist. */
+async function query(env, run) {
+  try {
+    return await run();
+  } catch (err) {
+    if (!/no such table/i.test(err.message)) throw err;
+    await prepare(env);
+    return run();
+  }
+}
+
 function prepare(env) {
   ready ??= env.DB.batch([
     `CREATE TABLE IF NOT EXISTS books (user TEXT, id TEXT, title TEXT NOT NULL, author TEXT NOT NULL,
@@ -33,11 +44,11 @@ const FILES = { file: 'book.epub', details: 'details.json' };
 const keyFor = (user, id, part) => `users/${user}/${id}/${FILES[part]}`;
 
 async function library(user, env) {
-  const [books, progress, stats] = await env.DB.batch([
+  const [books, progress, stats] = await query(env, () => env.DB.batch([
     env.DB.prepare('SELECT id, title, author, added_at AS addedAt, deleted_at AS deletedAt FROM books WHERE user = ?').bind(user),
     env.DB.prepare('SELECT data FROM progress WHERE user = ?').bind(user),
     env.DB.prepare('SELECT device, data FROM stats WHERE user = ?').bind(user),
-  ]);
+  ]));
   return reply({
     user, books: books.results,
     progress: progress.results.map(row => JSON.parse(row.data)),
@@ -51,10 +62,10 @@ async function saveProgress(request, user, env) {
     e && typeof e.id === 'string' && e.id.length <= 64 && Number.isInteger(e.updatedAt) && JSON.stringify(e).length < 4000);
   if (!ok) return fail(400, 'Bad progress data');
   // One statement for the whole list: the free plan allows 50 database queries per request.
-  await env.DB.prepare(`INSERT INTO progress (user, id, updated_at, data)
+  await query(env, () => env.DB.prepare(`INSERT INTO progress (user, id, updated_at, data)
     SELECT ?1, value ->> 'id', value ->> 'updatedAt', json(value) FROM json_each(?2) WHERE true
     ON CONFLICT (user, id) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data
-    WHERE excluded.updated_at > progress.updated_at`).bind(user, JSON.stringify(entries)).run();
+    WHERE excluded.updated_at > progress.updated_at`).bind(user, JSON.stringify(entries)).run());
   return reply({ ok: true });
 }
 
@@ -64,10 +75,10 @@ async function saveStats(request, user, env) {
   const ok = /^[\w-]{8,64}$/.test(device) && Array.isArray(entries) && entries.length <= 50 && entries.every(e =>
     e && typeof e.id === 'string' && e.id.length <= 300 && Number.isInteger(e.updatedAt) && JSON.stringify(e).length < 100_000);
   if (!ok) return fail(400, 'Bad statistics');
-  await env.DB.prepare(`INSERT INTO stats (user, id, device, updated_at, data)
+  await query(env, () => env.DB.prepare(`INSERT INTO stats (user, id, device, updated_at, data)
     SELECT ?1, value ->> 'id', ?2, value ->> 'updatedAt', json(value) FROM json_each(?3) WHERE true
     ON CONFLICT (user, id, device) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data
-    WHERE excluded.updated_at > stats.updated_at`).bind(user, device, JSON.stringify(entries)).run();
+    WHERE excluded.updated_at > stats.updated_at`).bind(user, device, JSON.stringify(entries)).run());
   return reply({ ok: true });
 }
 
@@ -76,9 +87,9 @@ async function registerBook(request, user, id, env) {
   if (typeof book?.title !== 'string' || typeof book.author !== 'string' || !Number.isInteger(book.addedAt)) return fail(400, 'Bad book data');
   const parts = await Promise.all(Object.keys(FILES).map(part => env.BOOKS.head(keyFor(user, id, part))));
   if (!parts.every(Boolean)) return fail(409, 'Upload the book first');
-  await env.DB.prepare(`INSERT INTO books (user, id, title, author, added_at) VALUES (?, ?, ?, ?, ?)
+  await query(env, () => env.DB.prepare(`INSERT INTO books (user, id, title, author, added_at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (user, id) DO UPDATE SET title = excluded.title, author = excluded.author, added_at = excluded.added_at, deleted_at = NULL`)
-    .bind(user, id, book.title, book.author, book.addedAt).run();
+    .bind(user, id, book.title, book.author, book.addedAt).run());
   return reply({ ok: true });
 }
 
@@ -86,8 +97,8 @@ async function removeBook(url, user, id, env) {
   const at = Number(url.searchParams.get('at'));
   if (!Number.isInteger(at) || at <= 0) return fail(400, 'Missing time');
   // Ignored if the book was added again after this removal.
-  const { meta } = await env.DB.prepare('UPDATE books SET deleted_at = ?3 WHERE user = ?1 AND id = ?2 AND added_at <= ?3 AND deleted_at IS NULL')
-    .bind(user, id, at).run();
+  const { meta } = await query(env, () => env.DB.prepare('UPDATE books SET deleted_at = ?3 WHERE user = ?1 AND id = ?2 AND added_at <= ?3 AND deleted_at IS NULL')
+    .bind(user, id, at).run());
   if (meta.changes) await env.BOOKS.delete(Object.keys(FILES).map(part => keyFor(user, id, part)));
   return reply({ ok: true });
 }
@@ -117,12 +128,11 @@ async function route(request, env) {
   // Only this site's own pages may change anything.
   if (method !== 'GET' && request.headers.get('Origin') !== url.origin) return fail(403, 'Wrong origin');
   if (!people(env).size) return fail(503, 'No password set');
-  await prepare(env);
 
   if (pathname === '/api/login' && method === 'POST') {
     const password = (await readJson(request, 2000))?.password;
     if (typeof password !== 'string') return fail(400, 'Missing password');
-    const { user, blocked } = await signIn(request, env, password);
+    const { user, blocked } = await query(env, () => signIn(request, env, password));
     if (blocked) return fail(429, 'Too many tries');
     if (!user) return fail(403, 'Wrong password');
     return reply({ user }, 200, { 'Set-Cookie': await sessionCookie(user, env) });

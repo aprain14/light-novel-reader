@@ -108,7 +108,7 @@
     <button class="btn" data-close>Done</button>
   </div>
   <input type="search" id="toc-filter" placeholder="Find a chapter" aria-label="Find a chapter" autocomplete="off">
-  <ol id="toc-list" class="jump-list"></ol>
+  <div id="toc-list" class="jump-list"><div id="toc-groups"></div><p class="none" id="toc-none" hidden>No chapters match that.</p></div>
   <ol id="mark-list" class="jump-list" hidden></ol>
 </dialog>
 
@@ -166,6 +166,12 @@
     <p id="login-error" role="alert"></p>
     <button class="btn primary wide" id="login-go">Sign in</button>
   </form>
+</dialog>
+
+<dialog id="news" class="sheet" tabindex="-1" aria-labelledby="news-h">
+  <div class="sheet-head"><h2 id="news-h">What's new</h2>
+    <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div id="news-list"></div>
 </dialog>
 
 <dialog id="ask" class="sheet" aria-labelledby="ask-h">
